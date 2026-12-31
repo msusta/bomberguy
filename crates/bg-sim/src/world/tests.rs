@@ -1236,6 +1236,50 @@ fn leave_mid_round_kills_and_frees_slot() {
 }
 
 #[test]
+fn set_connected_is_informational() {
+    let mut w = world(2);
+    assert!(pl(&w, 1).connected);
+    let mut reference = w.clone();
+    let ev = command(
+        &mut w,
+        Command::SetConnected {
+            slot: 1,
+            connected: false,
+        },
+    );
+    assert!(ev.is_empty());
+    assert!(!pl(&w, 1).connected);
+    tick(&mut reference, &[]);
+    plm(&mut reference, 1).connected = false;
+    assert_eq!(w, reference, "no other state changes");
+    // Out-of-range and empty slots are ignored.
+    command(
+        &mut w,
+        Command::SetConnected {
+            slot: 31,
+            connected: true,
+        },
+    );
+    command(&mut w, Command::Leave { slot: 1 });
+    command(
+        &mut w,
+        Command::SetConnected {
+            slot: 1,
+            connected: true,
+        },
+    );
+    assert!(w.players[1].is_none());
+    command(
+        &mut w,
+        Command::SetConnected {
+            slot: 0,
+            connected: true,
+        },
+    );
+    assert!(pl(&w, 0).connected);
+}
+
+#[test]
 fn end_match_uses_scores() {
     let mut w = world(2);
     w.scores = vec![0, 2];

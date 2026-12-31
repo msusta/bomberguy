@@ -450,6 +450,11 @@ fn apply_command(w: &mut World, c: &Command, ev: &mut Vec<Event>) {
                 w.phase = Phase::MatchOver { outcome };
             }
         }
+        Command::SetConnected { slot, connected } => {
+            if let Some(Some(p)) = w.players.get_mut(*slot as usize) {
+                p.connected = *connected;
+            }
+        }
     }
 }
 

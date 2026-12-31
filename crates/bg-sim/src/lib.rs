@@ -88,6 +88,9 @@ pub enum Command {
     AbortRound,
     /// Admin: end the match now (MatchOver with current scores).
     EndMatch,
+    /// Set `Player::connected` for `slot` (informational only, no gameplay effect).
+    /// Ignored if the slot is out of range or empty.
+    SetConnected { slot: PlayerId, connected: bool },
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +286,8 @@ pub struct Player {
     /// Previous tick input, for edge detection.
     pub prev_input: Input,
     pub last_dir: Option<Dir>,
+    /// Whether the controlling client is connected (set by `Command::SetConnected`).
+    /// Informational for UIs; the sim ignores it.
     pub connected: bool,
     /// Flames cannot kill this player before this tick (set after a ghost revive).
     pub invulnerable_until: u32,
