@@ -148,11 +148,14 @@ dependencies = [
  "bg-proto",
  "bg-server",
  "bg-sim",
+ "clap",
  "env_logger",
  "gilrs",
+ "image",
  "log",
  "macroquad",
  "serde",
+ "thiserror",
  "toml",
 ]
 

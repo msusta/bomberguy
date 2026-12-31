@@ -21,3 +21,7 @@ toml.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
+clap.workspace = true
+thiserror.workspace = true
+# Already in the tree via macroquad; used directly to encode/decode PNGs without a GL context.
+image = { version = "0.24", default-features = false, features = ["png"] }

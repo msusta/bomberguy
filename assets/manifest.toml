@@ -1,0 +1,111 @@
+# Bomberguy asset manifest. Paths are relative to this directory.
+# Schema: docs/ASSETS.md "Manifest". Every key is optional; anything missing uses the
+# built-in default shown here. Missing files fall back to generated placeholders.
+#
+# Sheet keys:
+#   file        PNG path (for [players]: directory holding <skin>.png)
+#   cell        [width, height] of one cell in pixels (drawn at 32 px tile width)
+#   columns     cells per row
+#   directional true = one row per direction (down, up, left, right); anim `start`
+#               is then a column. false = `start` is a row-major cell index.
+#   anims       name = { start, frames = 1, fps = 0 }  (fps 0 = game-driven timing)
+
+skins = ["classic", "robot", "ninja", "chef"]
+font = "fonts/main.ttf"
+
+[tiles]
+file = "gfx/tiles.png"
+cell = [32, 40]
+columns = 9
+directional = false
+anims.floor = { start = 0 }
+anims.floor_alt = { start = 1 }
+anims.hard = { start = 2 }
+anims.soft = { start = 3 }
+anims.soft_breaking = { start = 4, frames = 4 }
+anims.sudden_death = { start = 8 }
+
+[bomb]
+file = "gfx/bomb.png"
+cell = [32, 32]
+columns = 4
+directional = false
+anims.normal = { start = 0, frames = 4 }
+anims.remote = { start = 4, frames = 4 }
+anims.pierce = { start = 8, frames = 4 }
+
+[flames]
+file = "gfx/flames.png"
+cell = [32, 32]
+columns = 4
+directional = false
+anims.center = { start = 0, frames = 4 }
+anims.horizontal = { start = 4, frames = 4 }
+anims.vertical = { start = 8, frames = 4 }
+anims.end_up = { start = 12, frames = 4 }
+anims.end_down = { start = 16, frames = 4 }
+anims.end_left = { start = 20, frames = 4 }
+anims.end_right = { start = 24, frames = 4 }
+
+# One row per PowerupKind in enum order, 2-frame blink.
+[powerups]
+file = "gfx/powerups.png"
+cell = [32, 32]
+columns = 2
+directional = false
+anims.bomb_up = { start = 0, frames = 2, fps = 4 }
+anims.fire_up = { start = 2, frames = 2, fps = 4 }
+anims.speed_up = { start = 4, frames = 2, fps = 4 }
+anims.kick = { start = 6, frames = 2, fps = 4 }
+anims.punch = { start = 8, frames = 2, fps = 4 }
+anims.glove = { start = 10, frames = 2, fps = 4 }
+anims.remote = { start = 12, frames = 2, fps = 4 }
+anims.line_bomb = { start = 14, frames = 2, fps = 4 }
+anims.pierce = { start = 16, frames = 2, fps = 4 }
+anims.full_fire = { start = 18, frames = 2, fps = 4 }
+anims.skull = { start = 20, frames = 2, fps = 4 }
+
+[ghost]
+file = "gfx/ghost.png"
+cell = [32, 32]
+columns = 2
+directional = true
+anims.ride = { start = 0, frames = 2, fps = 4 }
+
+[players]
+file = "gfx/players"
+cell = [32, 48]
+columns = 14
+directional = true
+anims.idle = { start = 0 }
+anims.walk = { start = 1, frames = 4, fps = 10 }
+anims.place_bomb = { start = 5 }
+anims.carry = { start = 6 }
+anims.stunned = { start = 7 }
+anims.die = { start = 8, frames = 4, fps = 8 }
+anims.victory = { start = 12, frames = 2, fps = 4 }
+
+[sounds]
+bomb_place = "sfx/bomb_place.ogg"
+bomb_explode = "sfx/bomb_explode.ogg"
+bomb_kick = "sfx/bomb_kick.ogg"
+bomb_throw = "sfx/bomb_throw.ogg"
+bomb_bounce = "sfx/bomb_bounce.ogg"
+powerup = "sfx/powerup.ogg"
+skull = "sfx/skull.ogg"
+death = "sfx/death.ogg"
+ghost = "sfx/ghost.ogg"
+block_fall = "sfx/block_fall.ogg"
+round_start = "sfx/round_start.ogg"
+round_win = "sfx/round_win.ogg"
+match_win = "sfx/match_win.ogg"
+countdown = "sfx/countdown.ogg"
+ui_move = "sfx/ui_move.ogg"
+ui_select = "sfx/ui_select.ogg"
+chat = "sfx/chat.ogg"
+
+[music]
+menu = ["music/menu.ogg"]
+battle = ["music/battle1.ogg", "music/battle2.ogg"]
+sudden_death = ["music/sudden_death.ogg"]
+victory = ["music/victory.ogg"]
