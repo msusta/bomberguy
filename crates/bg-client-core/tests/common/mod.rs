@@ -400,6 +400,8 @@ fn handle_conn<W: ServerSim>(
         }
     }
     sh.lock().unwrap().tcp_closed += 1;
+    // Like the real server: close our side once the client is gone.
+    let _ = s.shutdown(Shutdown::Both);
 }
 
 fn game_loop<W: ServerSim>(

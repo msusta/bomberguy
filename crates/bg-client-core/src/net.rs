@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// After a graceful close, the reader gives up waiting for the server's EOF this long
+/// after its next read starts.
+const GRACEFUL_LINGER: Duration = Duration::from_millis(500);
 /// Received datagrams buffered for the caller (~4 s of Frames packets).
 const UDP_QUEUE: usize = 256;
 
@@ -27,9 +30,11 @@ pub(crate) enum TcpEvent {
 pub(crate) struct TcpConn {
     pub tx: Sender<C2S>,
     pub rx: Receiver<TcpEvent>,
-    /// Never receives a value; disconnects when the writer thread has finished
-    /// (queued messages written and the socket shut down) or the connection failed.
+    /// Never receives a value; disconnects when both I/O threads have finished (or the
+    /// connection failed).
     done: Receiver<()>,
+    /// Set by `close_and_flush`: the writer half-closes instead of resetting both halves.
+    graceful: Arc<AtomicBool>,
 }
 
 impl TcpConn {
@@ -38,19 +43,38 @@ impl TcpConn {
         let (tx, wrx) = unbounded::<C2S>();
         let (etx, rx) = unbounded::<TcpEvent>();
         let (done_tx, done) = crossbeam_channel::bounded::<()>(0);
+        let graceful = Arc::new(AtomicBool::new(false));
+        let g = graceful.clone();
         let spawned = std::thread::Builder::new()
             .name("bg-tcp-read".into())
-            .spawn(move || tcp_main(addr, hello, wrx, etx, done_tx));
+            .spawn(move || tcp_main(addr, hello, wrx, etx, done_tx, g));
         if let Err(e) = spawned {
             log::error!("spawn tcp thread: {e}");
         }
-        TcpConn { tx, rx, done }
+        TcpConn {
+            tx,
+            rx,
+            done,
+            graceful,
+        }
     }
 
-    /// Stop accepting messages, let the writer flush what is queued and shut the socket
-    /// down (the server sees EOF). Waits at most `timeout`; returns true if flushed.
+    /// Stop accepting messages, let the writer flush what is queued (e.g. `Leave`) and
+    /// half-close the socket, then wait until the server closes its side, which it does
+    /// after processing everything we sent. Waits at most `timeout` in total; returns
+    /// true if the server closed in time.
+    ///
+    /// Half-closing matters: resetting both halves right after `Leave` makes the server's
+    /// next write fail, and it may then treat the client as dropped (holding its slots
+    /// for the reconnect grace) before it reads the queued `Leave`.
     pub fn close_and_flush(self, timeout: Duration) -> bool {
-        let TcpConn { tx, rx, done } = self;
+        let TcpConn {
+            tx,
+            rx,
+            done,
+            graceful,
+        } = self;
+        graceful.store(true, Ordering::SeqCst);
         drop(tx);
         let flushed = matches!(
             done.recv_timeout(timeout),
@@ -67,6 +91,7 @@ fn tcp_main(
     wrx: Receiver<C2S>,
     etx: Sender<TcpEvent>,
     done: Sender<()>,
+    graceful: Arc<AtomicBool>,
 ) {
     let mut stream = match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
         Ok(s) => s,
@@ -81,21 +106,32 @@ fn tcp_main(
         return;
     }
     let _ = etx.send(TcpEvent::Connected);
+    // The reader holds `done` as well, so `close_and_flush` also waits for the server's EOF.
+    let reader_done = done.clone();
     match stream.try_clone() {
         Ok(mut w) => {
             let spawned = std::thread::Builder::new()
                 .name("bg-tcp-write".into())
                 .spawn(move || {
                     let _done = done;
+                    let mut failed = false;
                     while let Ok(msg) = wrx.recv() {
                         if let Err(e) = codec::write_frame(&mut w, &msg) {
                             log::debug!("tcp write: {e}");
+                            failed = true;
                             break;
                         }
                     }
-                    // Caller dropped the connection (or write failed): close both halves
-                    // so the reader thread ends too.
-                    let _ = w.shutdown(Shutdown::Both);
+                    if graceful.load(Ordering::SeqCst) && !failed {
+                        // Send FIN after the queued messages; the reader ends when the
+                        // server closes its side (or on its next read after the timeout).
+                        let _ = w.shutdown(Shutdown::Write);
+                        let _ = w.set_read_timeout(Some(GRACEFUL_LINGER));
+                    } else {
+                        // Dropped (or write failed): close both halves so the reader
+                        // thread ends too.
+                        let _ = w.shutdown(Shutdown::Both);
+                    }
                 });
             if let Err(e) = spawned {
                 let _ = etx.send(TcpEvent::Closed(format!("spawn writer: {e}")));
@@ -125,6 +161,7 @@ fn tcp_main(
         }
     }
     let _ = stream.shutdown(Shutdown::Both);
+    drop(reader_done);
 }
 
 /// UDP game channel: impaired sender plus a receive thread filtering on the server address.

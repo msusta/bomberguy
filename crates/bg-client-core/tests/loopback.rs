@@ -63,8 +63,9 @@ fn disconnect_flushes_leave_and_closes_socket() {
     let t0 = Instant::now();
     c.disconnect();
     let took = t0.elapsed();
+    // It returned on the server's close, well before the 200 ms limit.
     assert!(
-        took < Duration::from_millis(300),
+        took < Duration::from_millis(150),
         "disconnect took {took:?}"
     );
     // Data and FIN are in the kernel already; give the server thread a moment to read.

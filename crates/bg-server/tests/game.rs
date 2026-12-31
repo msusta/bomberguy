@@ -593,3 +593,75 @@ fn leave_frees_slot_immediately() {
     );
     assert!(c.is_ok(), "slot not freed: {:?}", c.err());
 }
+
+/// Real client: `disconnect()` mid-match frees the slot at once (the server must read
+/// `Leave` before noticing the closed socket, never "holding slots for reconnect").
+#[test]
+fn client_disconnect_mid_match_is_a_clean_leave() {
+    use bg_client_core::{Client, ClientEvent, ConnectOptions};
+    let server = start(bg_server::ServerConfig {
+        reconnect_grace: Duration::from_secs(60),
+        ..test_config()
+    });
+    let opts = |name: &str| ConnectOptions {
+        addr: server.game_addr,
+        players: vec![player(name)],
+        admin_password: None,
+        spectator: false,
+        reconnect: None,
+        netsim: NetConditions::default(),
+        auto_reconnect: true,
+    };
+    let mut a = Client::connect(opts("alice")).unwrap();
+    let mut b = Client::connect(opts("bob")).unwrap();
+    let end = std::time::Instant::now() + T;
+    let mut started = false;
+    while std::time::Instant::now() < end && !(a.in_match() && b.in_match()) {
+        let now = std::time::Instant::now();
+        a.poll(now);
+        b.poll(now);
+        // Both connect concurrently, so either may be host.
+        if !started && b.lobby().is_some_and(|l| l.clients.len() == 2) {
+            if a.is_host() {
+                a.send(C2S::StartMatch);
+                started = true;
+            } else if b.is_host() {
+                b.send(C2S::StartMatch);
+                started = true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        a.in_match() && b.in_match(),
+        "{} {}",
+        a.in_match(),
+        b.in_match()
+    );
+    let a_id = a.client_id().unwrap();
+    let end = std::time::Instant::now() + Duration::from_millis(300);
+    while std::time::Instant::now() < end {
+        let now = std::time::Instant::now();
+        a.poll(now);
+        b.poll(now);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    a.disconnect();
+    drop(a);
+    let end = std::time::Instant::now() + T;
+    let mut gone = false;
+    while std::time::Instant::now() < end && !gone {
+        for ev in b.poll(std::time::Instant::now()) {
+            if let ClientEvent::Lobby(l) = ev {
+                let me = l.clients.iter().find(|c| c.id == a_id);
+                assert!(
+                    me.is_none_or(|c| !c.reconnecting),
+                    "slot held for reconnect"
+                );
+                gone = me.is_none();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(gone, "alice not removed");
+}
