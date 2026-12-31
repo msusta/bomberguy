@@ -175,7 +175,9 @@ Authoritative server with deterministic input relay.
 - TCP control connection (port 47801): handshake, lobby, chat, match start, state sync, admin.
   Frames: `u32` little-endian length + postcard payload. Max frame 16 MiB.
 - UDP game channel (port 47801): client inputs up, tick frames down.
-- UDP discovery (port 47800): broadcast request, unicast response.
+- UDP discovery (port 47800): broadcast request, unicast response. Clients send the
+  request to 255.255.255.255, 127.0.0.1 and the broadcast address of every IPv4
+  interface (`bg_proto::lan`, via the `if-addrs` crate).
 - HTTP (port 47802): client downloads (`dist/`), scoreboard and server info JSON.
 
 ### Tick loop (server)
@@ -189,9 +191,12 @@ frame. The server steps the world, then records
 ### Frames down (UDP)
 Every tick the server sends each client a `FramesPacket` with all frames after the
 client's last acknowledged frame (up to `MAX_FRAMES_PER_PACKET = 32`). This makes
-loss recovery automatic. If a client falls more than 32 frames behind, or a checksum
-mismatch occurs, the client requests a `StateSync` over TCP and the server replies
-with the full world (lz4-compressed postcard).
+loss recovery automatic. If a client is more than 32 frames behind, the packet instead
+carries the *newest* frames that fit (so the client sees the current tick and the
+gap). On a gap more than 32 behind, a checksum mismatch, or a confirmed world more
+than `CATCHUP_SYNC_TICKS = 60` behind the newest server tick, the client requests a
+`StateSync` over TCP and the server replies with the full world (lz4-compressed
+postcard). Skipping a large backlog this way is cheaper than simulating it.
 
 Each client runs the same sim on confirmed frames, so it has the exact authoritative
 world and the exact event stream with almost no bandwidth (~40 bytes per tick for 20 players).
@@ -202,7 +207,24 @@ inputs (up to `MAX_INPUT_REDUNDANCY = 16` ticks). The server acknowledges the la
 input tick it holds and reports `lead`: how many ticks ahead of the server's current
 tick that client's newest input arrived (negative = late). The client adjusts its
 local tick clock by up to ±5% to keep `lead` near a target (default 2 ticks, raised
-adaptively with jitter).
+adaptively with jitter and late inputs, max 6). A lead error above 30 ticks, or above
+8 ticks for 4 reports in a row, snaps the clock instead.
+
+Spectators (no slots) send an `Input` packet with an empty `inputs` list once per
+local tick. It only carries `frame_ack`, so frames, acks and the UDP RTT keep flowing.
+
+### Client work per poll
+`Client::poll` does bounded work however long ago the previous poll was: at most
+`MAX_APPLY_PER_POLL = 8` confirmed frames (the rest stay buffered for later polls; only
+the last frame of a batch is cloned for interpolation and checksum-checked; a
+divergence persists, so checking batch ends still detects it), at most 8 individually
+sampled local ticks (a longer stall is gap-filled with the previous movement; those
+inputs are late anyway), and at most `MAX_PREDICT_STEPS_PER_POLL = 16` prediction
+steps (a deeper prediction completes over the next polls). The local clock keeps real
+time. Received UDP datagrams are queued up to 256; extras are dropped (every Frames
+packet repeats all unacknowledged frames). A client that cannot keep up therefore
+degrades to fewer, shallower predictions and periodic `StateSync`s instead of falling
+further behind on every poll.
 
 ### Prediction (client)
 - `confirmed`: world at the latest contiguous authoritative frame `C`.
@@ -217,6 +239,7 @@ adaptively with jitter).
 
 ### Versioning
 - `PROTOCOL_VERSION` in bg-proto plus a build id (crate version + git hash).
+  Version 2 added `S2C::Ping`/`C2S::Pong` and `Command::SetConnected` in frames.
 - A client connects only if both match exactly, because sim changes break determinism.
   On mismatch the server returns its version and its HTTP download URL.
 
@@ -227,6 +250,11 @@ adaptively with jitter).
 - On TCP disconnect during a match the slot stays alive with neutral input for
   `reconnect_grace_secs` (default 30). Reconnect with the `ReconnectToken` from
   `Welcome` resumes the slot. After the grace period the server issues `Command::Leave`.
+  The server also issues `Command::SetConnected { slot, connected: false }` when the TCP
+  connection drops and `connected: true` on reconnect; clients draw such players dimmed
+  with a "disconnected" tag.
+- `C2S::Leave` (sent by `Client::disconnect`, which waits up to 200 ms for it to be
+  written and the socket shut down) removes the client and frees its slots at once.
 - Joining during a match: spectator immediately (StateSync), playing from the next
   round via `Command::Join` (sim applies joins at the next round start).
 
@@ -269,8 +297,14 @@ build id can replay it bit-exactly. The client has a replay viewer.
   `SlotsChanged` follows when a slot frees up. Reconnect uses the same sequence with the old slots.
 - After a match ends the server re-sends the tail frames for 1 s to clients that have not
   acknowledged them; `MatchEnd`, `Scoreboard` and `Lobby` are sent immediately.
-- `ping_ms` in the lobby is measured from UDP frame acks (time from first send of frame `A`
-  until a packet acknowledging `A` arrives, min over 1 s), so it is 0 outside matches.
+- `ping_ms` in the lobby: during a match from UDP frame acks (time from first send of
+  frame `A` until a packet acknowledging `A` arrives, min over 1 s). Otherwise (or if no
+  UDP sample for 3 s) from TCP: the server sends `S2C::Ping { server_time_us }` to every
+  client once per second and the client echoes it in `C2S::Pong`; the value includes
+  up to one client poll of delay. Echoes from the future or older than 10 s are ignored.
+- `ServerHandle::lan_addrs()` lists the addresses other machines can use (every
+  non-loopback IPv4 interface with the game port, private ranges first; only the bound
+  address if bound to one; empty if bound to loopback). The Host lobby shows them.
 - Extra CLI flags: `--port`, `--discovery-port`, `--http-port`, `--no-discovery`, `--no-http`,
   `--replays`, `--no-replays`, `--stats`, `--autostart N`, `--reconnect-grace SECS`,
   `--netsim lat,jitter,loss,dup`.
@@ -285,6 +319,7 @@ build id can replay it bit-exactly. The client has a replay viewer.
 - Input: keyboard (two default layouts: WASD+Space/LShift, arrows+RCtrl/RShift)
   and gamepads via gilrs. Rebindable. Each local player is bound to one device.
 - Missing asset files never crash the client: a generated placeholder is used instead.
+- Settings offer as many skins as the manifest's `skins` list has.
 
 ## 9. Testing invariants
 - bg-sim: unit tests per mechanic; determinism test (same config + inputs → same
@@ -299,7 +334,11 @@ build id can replay it bit-exactly. The client has a replay viewer.
   [--locals-per-client L] [--threads T]` runs bot clients over the network (worker
   threads, one poll loop each) and reports every 10 s: connected clients, matches/rounds, desyncs
   (must be 0; exit code 1 otherwise), resyncs, lead (mean/max/max error vs target),
-  prediction ticks, late inputs, disconnects and bot decide() timing. Server tick
+  prediction ticks (sampled every report and after every poll), largest confirmed
+  backlog, dropped datagrams, late inputs, disconnects and bot decide() timing. Use
+  release builds for 20 clients; on a 2-core machine CPU contention alone (other builds)
+  inflates RTT, lead and prediction through scheduling delays in the netsim and I/O
+  threads. Server tick
   jitter is measured on the server side (bg-server tests).
 - Bot AI: `bg_bot::harness::run_offline_match` plays bot-only matches without network
   (tests: suicide rate, Hard vs Easy, 20-bot decide() budget < 1 ms p99).
