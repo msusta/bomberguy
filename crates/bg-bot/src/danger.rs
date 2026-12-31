@@ -3,10 +3,11 @@
 //! Own fast model of the sim's bomb rules (see bg-sim `world/bombs.rs`): fuses, cross
 //! flames stopped by hard blocks, soft blocks (unless pierce), powerups and other bombs,
 //! chain reactions (a bomb hit by flames explodes on the same tick), lingering flames,
-//! sliding/flying bombs (approximated by where they will be), and sudden-death blocks.
+//! sliding/flying bombs (approximated by where they will be; ghost bombs stun only
+//! with `ghost_bomb_stuns`), and sudden-death blocks (`World::upcoming_block_drops`).
 
 use crate::ctx::Ctx;
-use bg_sim::{BombKind, BombMotion, Dir, Phase, SUB, Tile, to_tile};
+use bg_sim::{BombKind, BombMotion, Dir, SUB, Tile, to_tile};
 
 pub(crate) const INF: u32 = u32::MAX;
 const MAXIV: usize = 4;
@@ -235,7 +236,8 @@ pub(crate) fn compute(ctx: &Ctx, opts: &DangerOpts, extra: &[ExtraBomb]) -> Dang
                 let y = to_y.rem_euclid(ctx.height * SUB);
                 let i = ctx.idx_of_pos(x, y);
                 // A bomb landing on a player stuns them: avoid the landing spot.
-                if i != usize::MAX {
+                let stuns = !b.from_ghost || rules.ghost_bomb_stuns;
+                if stuns && i != usize::MAX {
                     cells[i].add(land_tick.saturating_sub(2), land_tick);
                 }
                 i
@@ -316,72 +318,16 @@ pub(crate) fn compute(ctx: &Ctx, opts: &DangerOpts, extra: &[ExtraBomb]) -> Dang
         }
     }
 
-    // Sudden death: falling blocks (deadly forever once fallen).
-    let interval = rules.sudden_death_interval.max(1);
-    let sd = match w.phase {
-        Phase::SuddenDeath { next_drop, step } => Some((next_drop.max(now + 1), step)),
-        Phase::Playing if rules.sudden_death && rules.round_time_ticks > 0 => {
-            let start = w.round_start_tick.saturating_add(rules.round_time_ticks) + 1;
-            (start <= now + HORIZON).then_some((start.max(now + 1), 0))
-        }
-        _ => None,
-    };
-    if let Some((mut t, mut s)) = sd {
-        let limit = now + HORIZON;
-        while t <= limit {
-            let Some((x, y)) = spiral_tile(ctx.width, ctx.height, s) else {
-                break;
-            };
-            s += 1;
-            let i = ctx.idx(x, y);
-            if ctx.tiles[i] == Tile::Hard {
-                continue;
-            }
+    // Sudden death: falling blocks (deadly forever once fallen). The sim predicts the
+    // schedule, including where the spiral stops (`sudden_death_keep_tiles`).
+    for (x, y, t) in w.upcoming_block_drops(now + HORIZON) {
+        let i = ctx.idx(x as i32, y as i32);
+        if i < n {
             cells[i].add(t, INF);
-            t = t.saturating_add(interval);
         }
     }
 
     Danger { cells, doomed }
-}
-
-/// The `step`-th tile of the sudden-death spiral (mirror of bg-sim's private
-/// `world::sudden::spiral_tile`).
-pub(crate) fn spiral_tile(w: i32, h: i32, step: u32) -> Option<(i32, i32)> {
-    let (mut x0, mut y0) = (1i32, 1i32);
-    let (mut x1, mut y1) = (w - 2, h - 2);
-    let mut s = step as i64;
-    while x0 <= x1 && y0 <= y1 {
-        let rw = (x1 - x0 + 1) as i64;
-        let rh = (y1 - y0 + 1) as i64;
-        let ring = if rw == 1 || rh == 1 {
-            rw * rh
-        } else {
-            2 * (rw + rh) - 4
-        };
-        if s < ring {
-            let (x, y) = if rh == 1 {
-                (x0 + s as i32, y0)
-            } else if rw == 1 {
-                (x0, y0 + s as i32)
-            } else if s < rw {
-                (x0 + s as i32, y0)
-            } else if s < rw + rh - 1 {
-                (x1, y0 + (s - rw + 1) as i32)
-            } else if s < 2 * rw + rh - 2 {
-                (x1 - (s - (rw + rh - 1) + 1) as i32, y1)
-            } else {
-                (x0, y1 - (s - (2 * rw + rh - 2) + 1) as i32)
-            };
-            return Some((x, y));
-        }
-        s -= ring;
-        x0 += 1;
-        y0 += 1;
-        x1 -= 1;
-        y1 -= 1;
-    }
-    None
 }
 
 #[cfg(test)]
@@ -404,13 +350,5 @@ mod tests {
             c.add(100 + k * 10, 100 + k * 10 + 2);
         }
         assert!(c.hits(105, 105) || c.hits(100, 102));
-    }
-
-    #[test]
-    fn spiral_matches_sim_order() {
-        assert_eq!(spiral_tile(15, 13, 0), Some((1, 1)));
-        assert_eq!(spiral_tile(15, 13, 12), Some((13, 1)));
-        assert_eq!(spiral_tile(15, 13, 13), Some((13, 2)));
-        assert_eq!(spiral_tile(15, 13, 13 * 11), None);
     }
 }

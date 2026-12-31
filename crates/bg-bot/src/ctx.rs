@@ -59,7 +59,8 @@ pub(crate) struct Ctx<'a> {
     pub enemies: Vec<Enemy>,
     /// Tiles an enemy could hit by dropping a bomb where it stands right now.
     pub threat: Vec<bool>,
-    /// Tiles a hostile ghost about to throw could land a bomb on (stuns).
+    /// Tiles a hostile ghost about to throw could land a bomb on (only ghosts that are
+    /// allowed to throw: own bomb not out, `max_ghost_bombs` not reached).
     pub ghost_risk: Vec<bool>,
 }
 
@@ -130,11 +131,20 @@ impl<'a> Ctx<'a> {
                 });
             }
         }
+        let ghost_bombs: Vec<PlayerId> = w
+            .bombs
+            .iter()
+            .filter(|b| b.from_ghost)
+            .map(|b| b.owner)
+            .collect();
+        let ghost_slots = ghost_bombs.len() < rules.max_ghost_bombs as usize;
         for p in w.players.iter().flatten() {
             if let LifeState::Ghost { cooldown, .. } = p.life
                 && p.id != me
                 && !c.ally(p)
                 && cooldown <= 45
+                && ghost_slots
+                && !ghost_bombs.contains(&p.id)
             {
                 c.mark_ghost_risk(to_tile(p.x), to_tile(p.y));
             }

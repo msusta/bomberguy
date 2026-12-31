@@ -7,37 +7,17 @@ use bg_sim::{Dir, Input, SUB, to_tile};
 /// Clockwise tangent of each ring side (top, right, bottom, left).
 const CW: [Dir; 4] = [Dir::Right, Dir::Down, Dir::Left, Dir::Up];
 
-fn side_lens(w: i32, h: i32) -> [i32; 4] {
-    let wl = (w - 1) * SUB;
-    let hl = (h - 1) * SUB;
-    [wl, hl, wl, hl]
-}
-
-/// `(side, offset)` for a border position (mirror of bg-sim `ghosts::side_of`).
-fn side_of(w: i32, h: i32, pos: i32) -> (usize, i32) {
-    let lens = side_lens(w, h);
-    let total: i32 = lens.iter().sum();
-    let mut s = pos.rem_euclid(total.max(1));
-    for (i, &l) in lens.iter().enumerate() {
-        if s < l {
-            return (i, s);
-        }
-        s -= l;
-    }
-    (0, 0)
-}
-
 /// Input for a ghost at `border_pos` with throw `cooldown`.
 pub(crate) fn decide(ctx: &Ctx, border_pos: i32, cooldown: u16) -> Input {
     let (w, h) = (ctx.width, ctx.height);
     if w < 3 || h < 3 || ctx.enemies.is_empty() {
         return Input::NONE;
     }
-    let lens = side_lens(w, h);
+    let lens = ctx.w.grid.border_side_lengths();
     let total: i32 = lens.iter().sum();
     let starts = [0, lens[0], lens[0] + lens[1], lens[0] + lens[1] + lens[2]];
     let (gx, gy) = ctx.w.ghost_position(border_pos);
-    let (side, off) = side_of(w, h, border_pos);
+    let (side, off) = ctx.w.grid.border_side(border_pos);
     let (gtx, gty) = (to_tile(gx), to_tile(gy));
 
     // Candidate throw spots: (ring position, tile coordinate along the side, side,
@@ -75,7 +55,9 @@ pub(crate) fn decide(ctx: &Ctx, border_pos: i32, cooldown: u16) -> Input {
             _ => gty == coord,
         };
     if aligned {
-        return if cooldown == 0 {
+        // Press only when the sim would accept the throw (cooldown, own bomb out,
+        // global `max_ghost_bombs`); a refused press would be wasted while held.
+        return if cooldown == 0 && ctx.w.ghost_can_throw(ctx.me) {
             Input(Input::BOMB)
         } else {
             Input::NONE

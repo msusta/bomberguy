@@ -367,7 +367,8 @@ impl Bot {
                 self.next_plan = now + 1;
                 // We know about our own bomb: react without delay.
                 self.danger_since = Some(now.saturating_sub(self.prof.react + 1));
-                // The sim moves before placing: stand still so the bomb lands here.
+                // The sim places before moving, so the bomb lands here; stand still this
+                // tick anyway so the escape is planned with the bomb in the danger map.
                 return Input(Input::BOMB | buttons);
             } else if self.prof.tricks
                 && p.can_kick
