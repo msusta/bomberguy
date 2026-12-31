@@ -327,6 +327,9 @@ pub enum BombMotion {
         dir: Dir,
     },
     /// Thrown/punched, flying over obstacles. Lands when `land_tick` reached.
+    /// `from`/`to` are one unwrapped straight segment (each bounce starts a new one);
+    /// `to` may lie outside the grid, in which case the bomb wraps around the map edge.
+    /// `Bomb::x/y` is always the current position wrapped into the grid.
     Flying {
         dir: Dir,
         from_x: i32,
