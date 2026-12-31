@@ -258,6 +258,12 @@ build id can replay it bit-exactly. The client has a replay viewer.
 - bg-proto: roundtrip tests for every message; framing fuzz (garbage must not panic).
 - bg-server/bg-client-core: loopback integration tests with `netsim` impairment
   (latency, jitter, loss, duplication, reordering).
-- Soak: `bomberguy-bots --server 127.0.0.1 --clients 20 --minutes N` reports
-  desyncs (must be 0), resyncs, max lead error and server tick jitter.
+- Soak: `bomberguy-bots --server 127.0.0.1 --clients 20 --minutes N --start-match
+  --admin-password X [--netsim lat,jitter,loss,dup] [--round-secs S]` runs bot clients
+  over the network and reports every 10 s: connected clients, matches/rounds, desyncs
+  (must be 0; exit code 1 otherwise), resyncs, lead (mean/max/max error vs target),
+  prediction ticks, late inputs, disconnects and bot decide() timing. Server tick
+  jitter is measured on the server side (bg-server tests).
+- Bot AI: `bg_bot::harness::run_offline_match` plays bot-only matches without network
+  (tests: suicide rate, Hard vs Easy, 20-bot decide() budget < 1 ms p99).
 - CI runs fmt, clippy (`-D warnings`), and tests on Linux. Release builds run on tags.
