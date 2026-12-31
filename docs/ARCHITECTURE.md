@@ -96,12 +96,13 @@ bg-server ──► bg-bot   (server-side bots)
   bomb, pierce, full fire, skull (curses: reverse, slow, fast, diarrhea, no-bomb,
   short fuse, small fire, swap on touch). Each toggle and weight comes from `Rules`.
   Flames destroy powerups lying on the floor.
-- Death: touching a flame or being crushed by a falling block. Bomb owner credited as killer.
+- Death: touching a flame or being crushed by a falling block. The flame's credited
+  owner is the killer (see "Kill credit" below).
 - Revenge ghosts (toggle): dead players ride the outer border, can throw a bomb
   inward with cooldown. If a ghost's bomb kills a living player and
   `ghost_revive_on_kill` is set, the ghost revives at the victim's position.
 - Rounds: Countdown → Playing → (time limit) SuddenDeath with falling blocks in an
-  inward spiral → RoundOver → next round or MatchOver. First to `rounds_to_win`.
+  inward spiral that leaves a small central area free → RoundOver → next round or MatchOver. First to `rounds_to_win`.
   If the last players die on the same tick, the round is a draw.
 - Modes: FFA and Teams (2–4 teams, `friendly_fire` toggle). Team round win when
   only members of one team are alive.
@@ -109,9 +110,13 @@ bg-server ──► bg-bot   (server-side bots)
   fixed `MapData` from `assets/maps/*.txt`.
 
 ### Sim details (decisions made in bg-sim)
-- Tick order: commands, flame decay, curse expiry, living players by id (move/kick,
-  BOMB/ACTION, pickup), ghosts, bomb motion, explosions (chain queue), sudden-death
-  block, flame deaths and ghost revives, player contact, time limit, round end.
+- Tick order: commands, flame decay, curse expiry, living players by id (BOMB/ACTION,
+  move/kick, pickup), ghosts, bomb motion, explosions (chain queue), sudden-death
+  block, flame deaths and ghost revives, player contact, time limit, round end,
+  sudden-death time cap.
+- BOMB/ACTION are handled before movement, using the player's tile and facing at the
+  start of the tick: pressing a direction and BOMB together places the bomb on the
+  tile the player is leaving, and a punch/throw/line bomb uses the previous facing.
 - Countdown and RoundOver freeze players and bombs. Join applies at the next round
   start, except during round 1's countdown where it regenerates the round at once.
 - BOMB: place; pressing it again on your own bomb with line bomb places the line;
@@ -125,10 +130,41 @@ bg-server ──► bg-bot   (server-side bots)
   player get a normal fuse.
 - Skull contact: a cursed player touching an uncursed one gives them the same curse
   (both have it). Swap: touching swaps positions once and uses up the swap curse.
-- Ghost: killed players ride the border ring (`World::ghost_position`), throw bombs
-  1..3 tiles inward; a ghost whose bomb kills a living player revives at the victim's
-  spot with base stats and `revive_invulnerable_ticks` of flame immunity.
+- Ghost: killed players ride the border ring (`World::ghost_position`,
+  `Grid::border_side`), throw bombs 1..3 tiles inward; a ghost whose bomb kills a
+  living player revives at the victim's spot with base stats and
+  `revive_invulnerable_ticks` of flame immunity. A ghost can throw only when its
+  cooldown is over, it has no ghost bomb of its own on the field (flying or on the
+  ground), and fewer than `max_ghost_bombs` (default 2) ghost bombs exist in total;
+  ghosts are served in id order. A refused press does not start the cooldown
+  (`World::ghost_can_throw`). Ghost bombs bounce off players like other thrown bombs
+  but only stun with `ghost_bomb_stuns` (default off).
+- Kill credit (`Grid::flame_owner`, used for `PlayerDied::killer` and stats). Every
+  exploding bomb carries a credit, written into each flame tile it creates:
+  - a bomb whose fuse ran out, or a remote bomb detonated by its owner: the bomb's
+    owner (with `ghost` set for ghost bombs);
+  - a bomb set off by a lingering flame from an earlier tick: that flame's credit;
+  - a bomb hit by a flame on this tick (chain reaction): the credit of the bomb whose
+    flame hit it, so a whole chain is credited to whoever started it.
+  Explosions of one tick are processed in bomb-list order (ascending bomb id) for the
+  bombs due this tick, then chained bombs breadth-first. Where flames of the same tick
+  overlap, the first flame set keeps the credit; a flame from a later tick overwrites
+  the credit of a lingering one. A player killed by a flame credited to themselves is
+  a suicide (e.g. A's bomb chains B's bomb and A dies in B's flames). Kills by a
+  teammate's credit count for neither side; with `friendly_fire` off such flames do
+  not kill. `BombExploded::owner` still names the bomb's real owner. Deaths from
+  falling blocks and `Leave` have no killer.
+- Sudden death: blocks fall every `sudden_death_interval` ticks along
+  `Grid::sudden_death_tile` (skipping tiles that are already hard). The spiral stops
+  once only `sudden_death_keep_tiles` (default 15) non-hard tiles are left inside the
+  outer wall, so the end of the spiral stays free for a final fight
+  (`World::upcoming_block_drops` predicts the schedule). `sudden_death_max_ticks`
+  (default 9000, 0 = off) after sudden death started the round ends as a draw; this
+  is checked after the normal round-end check, so a decisive result on that tick wins.
+  Players crushed by the same block on the same tick still make a draw.
 - Sudden death removes bombs under falling blocks without exploding them.
+- `Command::SetConnected { slot, connected }` sets `Player::connected`; it is
+  informational for UIs and has no gameplay effect.
 - A round that starts with fewer than 2 sides (practice) ends when nobody is alive
   or a player is waiting to join.
 
