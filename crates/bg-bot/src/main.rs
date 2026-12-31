@@ -1,3 +1,3 @@
 fn main() -> anyhow::Result<()> {
-    todo!("bot agent: headless load-test client, see docs/ARCHITECTURE.md §9")
+    anyhow::bail!("not yet implemented")
 }
