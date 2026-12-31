@@ -108,6 +108,30 @@ bg-server ──► bg-bot   (server-side bots)
 - Maps: generated (size scales with player count via `Rules::map_size_table`) or a
   fixed `MapData` from `assets/maps/*.txt`.
 
+### Sim details (decisions made in bg-sim)
+- Tick order: commands, flame decay, curse expiry, living players by id (move/kick,
+  BOMB/ACTION, pickup), ghosts, bomb motion, explosions (chain queue), sudden-death
+  block, flame deaths and ghost revives, player contact, time limit, round end.
+- Countdown and RoundOver freeze players and bombs. Join applies at the next round
+  start, except during round 1's countdown where it regenerates the round at once.
+- BOMB: place; pressing it again on your own bomb with line bomb places the line;
+  with glove, pressing it on any bomb (or holding it `glove_hold_ticks`) picks it up,
+  releasing throws `throw_distance` tiles. ACTION: stop bombs you kicked, punch the
+  bomb in front of you, otherwise detonate all your remote bombs.
+- Thrown/punched bombs wrap around the map edges and bounce one tile further when
+  landing on a block, a bomb or a player (players are stunned). Kicked bombs stop at
+  blocks, bombs and players. Carried bombs' fuses pause.
+- Remote and pierce are exclusive (the latest pickup wins). Remote bombs of a dead
+  player get a normal fuse.
+- Skull contact: a cursed player touching an uncursed one gives them the same curse
+  (both have it). Swap: touching swaps positions once and uses up the swap curse.
+- Ghost: killed players ride the border ring (`World::ghost_position`), throw bombs
+  1..3 tiles inward; a ghost whose bomb kills a living player revives at the victim's
+  spot with base stats and `revive_invulnerable_ticks` of flame immunity.
+- Sudden death removes bombs under falling blocks without exploding them.
+- A round that starts with fewer than 2 sides (practice) ends when nobody is alive
+  or a player is waiting to join.
+
 ## 5. Networking model
 
 Authoritative server with deterministic input relay.

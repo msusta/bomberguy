@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2664fb8041f09a80ed5c6edd3f7f1de0217fee16451c0acdefc5e010cff5a82c # shrinks to seed = 813491982656, players = 7, input_seed = 1424861122480941966, ghosts = true, remote = true, fuse_moving = false, round_time = 141, joins = [(1460, 1, true), (272, 6, true), (1378, 6, false), (571, 0, false), (10, 9, false)]
