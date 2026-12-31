@@ -265,7 +265,8 @@ pub(super) fn arm_remote_bombs(w: &mut World, pid: PlayerId) {
     }
 }
 
-/// Drop a carried bomb on the carrier's tile (removed if that tile already has a bomb).
+/// Drop a carried bomb on the carrier's tile (removed if that tile already has a bomb
+/// or is a block, e.g. the carrier was crushed in sudden death).
 pub(super) fn drop_carried(w: &mut World, id: usize) {
     let Some(p) = w.players[id].as_mut() else {
         return;
@@ -277,7 +278,8 @@ pub(super) fn drop_carried(w: &mut World, id: usize) {
     let Some(bi) = w.bombs.iter().position(|b| b.id == bid) else {
         return;
     };
-    if ground_bomb_at(w, tx, ty).is_some() {
+    let walkable = matches!(tile_at(w, tx, ty), Some(Tile::Floor | Tile::Powerup(_)));
+    if !walkable || ground_bomb_at(w, tx, ty).is_some() {
         remove_bombs(w, &[bi]);
         return;
     }
