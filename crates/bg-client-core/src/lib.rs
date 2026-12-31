@@ -83,6 +83,8 @@ pub struct GameEvent {
     pub predicted: bool,
 }
 
+// Frozen shape; boxing the large lobby variant would change the public API.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum ClientEvent {
     Connected {

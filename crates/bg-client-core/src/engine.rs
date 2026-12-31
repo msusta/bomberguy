@@ -95,7 +95,12 @@ pub struct GenericClient<S: SimState> {
     bind_acked: bool,
     next_bind: Instant,
     next_ping: Instant,
+    /// Round trip over TCP (Ping/Pong).
     rtt_ms: Option<f64>,
+    /// Round trip over the UDP game channel (input send -> input_ack), preferred.
+    udp_rtt_ms: Option<f64>,
+    /// `(newest input tick, send time)` of input packets not yet acked.
+    sent_times: VecDeque<(u32, Instant)>,
 
     in_match: bool,
     slots: Vec<(u8, PlayerId)>,
@@ -158,6 +163,8 @@ impl<S: SimState> GenericClient<S> {
             next_bind: now,
             next_ping: now,
             rtt_ms: None,
+            udp_rtt_ms: None,
+            sent_times: VecDeque::new(),
             in_match: false,
             slots: Vec::new(),
             confirmed: None,
@@ -246,7 +253,7 @@ impl<S: SimState> GenericClient<S> {
     }
     pub fn stats(&self) -> NetStats {
         let mut s = self.stats;
-        s.rtt_ms = self.rtt_ms.unwrap_or(0.0) as f32;
+        s.rtt_ms = self.rtt_ms() as f32;
         s.lead_ticks = self.clock.lead() as f32;
         s.target_lead_ticks = self.clock.target_lead as f32;
         s.prediction_ticks = match (&self.predicted, &self.confirmed) {
@@ -347,7 +354,7 @@ impl<S: SimState> GenericClient<S> {
             match ev {
                 TcpEvent::Connected => {}
                 TcpEvent::Garbage => self.stats.bad_messages += 1,
-                TcpEvent::Msg(m) => self.on_s2c(m, now),
+                TcpEvent::Msg(m) => self.on_s2c(*m, now),
                 TcpEvent::Closed(reason) => {
                     self.on_tcp_closed(reason, now);
                     return;
@@ -407,17 +414,44 @@ impl<S: SimState> GenericClient<S> {
                     };
                 }
             }
-            ConnState::Handshake { started, .. } => {
-                if now.duration_since(started) >= HANDSHAKE_TIMEOUT {
-                    self.on_tcp_closed("handshake timed out".into(), now);
-                }
+            ConnState::Handshake { started, .. }
+                if now.duration_since(started) >= HANDSHAKE_TIMEOUT =>
+            {
+                self.on_tcp_closed("handshake timed out".into(), now);
             }
             _ => {}
         }
     }
 
+    /// Best round-trip estimate in ms: UDP game channel if measured, else TCP ping.
+    fn rtt_ms(&self) -> f64 {
+        self.udp_rtt_ms.or(self.rtt_ms).unwrap_or(0.0)
+    }
+
     fn rtt_ticks(&self) -> f64 {
-        self.rtt_ms.unwrap_or(0.0) / 1000.0 * TICK_HZ as f64
+        self.rtt_ms() / 1000.0 * TICK_HZ as f64
+    }
+
+    /// RTT sample from the server acknowledging input tick `ack` (it acks in its next
+    /// tick, so half a tick of average wait is subtracted).
+    fn on_input_ack(&mut self, ack: u32, now: Instant) {
+        let mut sample = None;
+        while let Some(&(t, at)) = self.sent_times.front() {
+            if t > ack {
+                break;
+            }
+            if t == ack {
+                sample = Some(now.saturating_duration_since(at).as_secs_f64() * 1000.0);
+            }
+            self.sent_times.pop_front();
+        }
+        if let Some(ms) = sample {
+            let ms = (ms - 500.0 / TICK_HZ as f64).max(0.0);
+            self.udp_rtt_ms = Some(match self.udp_rtt_ms {
+                None => ms,
+                Some(r) => r + 0.1 * (ms - r),
+            });
+        }
     }
 
     fn now_us(&self, now: Instant) -> u64 {
@@ -533,6 +567,7 @@ impl<S: SimState> GenericClient<S> {
         self.last_sampled = None;
         self.last_ack_sent = None;
         self.input_ack = 0;
+        self.sent_times.clear();
         self.last_late_tick = 0;
         self.pred_bombs.clear();
         self.server_tick = 0;
@@ -676,6 +711,9 @@ impl<S: SimState> GenericClient<S> {
                 self.on_snap(s);
             }
             if player {
+                if input_ack > self.input_ack {
+                    self.on_input_ack(input_ack, now);
+                }
                 self.input_ack = self.input_ack.max(input_ack);
                 if let Some(s) = self.clock.on_lead(lead, input_ack) {
                     self.on_snap(s);
@@ -715,6 +753,7 @@ impl<S: SimState> GenericClient<S> {
         log::debug!("clock snap {} -> {}", s.from, s.to);
         if s.to < s.from {
             self.history.truncate_after(s.to);
+            self.sent_times.retain(|&(t, _)| t <= s.to);
             if let Some(ls) = self.last_sampled {
                 self.last_sampled = Some(ls.min(s.to));
             }
@@ -926,6 +965,12 @@ impl<S: SimState> GenericClient<S> {
             self.history.push(t, v);
         }
         self.last_sampled = Some(l);
+        if self.sent_times.back().is_none_or(|&(t, _)| t < l) {
+            self.sent_times.push_back((l, now));
+            if self.sent_times.len() > 256 {
+                self.sent_times.pop_front();
+            }
+        }
         self.send_inputs(l, false);
     }
 

@@ -107,7 +107,7 @@ impl<S: SimState> GenericReplayPlayer<S> {
         };
         self.world.step(&input, events);
         let t = self.world.tick();
-        if t % KEYFRAME_INTERVAL == 0 && !self.keyframes.contains_key(&t) {
+        if t.is_multiple_of(KEYFRAME_INTERVAL) && !self.keyframes.contains_key(&t) {
             self.keyframes.insert(t, self.world.clone());
         }
         true

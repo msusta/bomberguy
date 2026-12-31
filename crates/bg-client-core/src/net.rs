@@ -15,7 +15,7 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Debug)]
 pub(crate) enum TcpEvent {
     Connected,
-    Msg(S2C),
+    Msg(Box<S2C>),
     /// Frame decoded badly but stream framing is intact.
     Garbage,
     Closed(String),
@@ -84,7 +84,7 @@ fn tcp_main(addr: SocketAddr, hello: C2S, wrx: Receiver<C2S>, etx: Sender<TcpEve
     loop {
         match codec::read_frame::<_, S2C>(&mut stream) {
             Ok(msg) => {
-                if etx.send(TcpEvent::Msg(msg)).is_err() {
+                if etx.send(TcpEvent::Msg(Box::new(msg))).is_err() {
                     break;
                 }
             }
