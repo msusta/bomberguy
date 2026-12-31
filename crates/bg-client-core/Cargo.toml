@@ -11,3 +11,4 @@ crossbeam-channel.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
 log.workspace = true
+serde.workspace = true
