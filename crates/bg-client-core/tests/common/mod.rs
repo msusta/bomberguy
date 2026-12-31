@@ -142,13 +142,12 @@ impl Default for ServerOpts {
     }
 }
 
-#[derive(Default)]
-pub struct Shared {
+pub struct Shared<W = FakeSim> {
     pub hellos: Vec<C2S>,
     pub c2s: Vec<C2S>,
     pub connections: u32,
     pub started: bool,
-    pub world: Option<FakeSim>,
+    pub world: Option<W>,
     pub server_tick: u32,
     /// First copy of the client's inputs received per tick, and whether it was late.
     pub received: BTreeMap<u32, (Vec<Input>, bool)>,
@@ -165,10 +164,38 @@ pub struct Shared {
     tcp: Option<TcpStream>,
 }
 
-pub struct FakeServer {
+pub struct FakeServer<W: ServerSim = FakeSim> {
     pub addr: SocketAddr,
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<Mutex<Shared<W>>>,
     stop: Arc<AtomicBool>,
+}
+
+/// What the fake server needs from a sim (FakeSim or the real World).
+pub trait ServerSim: SimState + Serialize + Send {}
+impl<T: SimState + Serialize + Send> ServerSim for T {}
+
+impl<W> Default for Shared<W> {
+    fn default() -> Self {
+        Shared {
+            hellos: vec![],
+            c2s: vec![],
+            connections: 0,
+            started: false,
+            world: None,
+            server_tick: 0,
+            received: BTreeMap::new(),
+            leads: vec![],
+            input_ack: 0,
+            frame_ack: 0,
+            frames: vec![],
+            checksums: BTreeMap::new(),
+            events: vec![],
+            state_sync_requests: 0,
+            ack_only_packets: 0,
+            client_udp: None,
+            tcp: None,
+        }
+    }
 }
 
 pub const RECONNECT: ReconnectToken = ReconnectToken(77);
@@ -197,17 +224,23 @@ fn lobby() -> LobbyState {
     }
 }
 
-fn state_sync(sh: &Shared, slots: Vec<(u8, PlayerId)>) -> S2C {
+fn state_sync<W: ServerSim>(sh: &Shared<W>, slots: Vec<(u8, PlayerId)>) -> S2C {
     let w = sh.world.clone().expect("world");
     S2C::StateSync {
-        tick: w.tick,
+        tick: w.tick(),
         world_lz4: codec::compress(&w).unwrap(),
         your_slots: slots,
     }
 }
 
-impl FakeServer {
-    pub fn start(opts: ServerOpts) -> FakeServer {
+impl FakeServer<FakeSim> {
+    pub fn start(opts: ServerOpts) -> FakeServer<FakeSim> {
+        FakeServer::start_with(opts)
+    }
+}
+
+impl<W: ServerSim> FakeServer<W> {
+    pub fn start_with(opts: ServerOpts) -> FakeServer<W> {
         let (listener, udp) = (0..50)
             .find_map(|_| {
                 let l = TcpListener::bind("127.0.0.1:0").ok()?;
@@ -217,12 +250,12 @@ impl FakeServer {
             })
             .expect("bind tcp+udp on one port");
         let addr = listener.local_addr().unwrap();
-        let shared = Arc::new(Mutex::new(Shared::default()));
+        let shared = Arc::new(Mutex::new(Shared::<W>::default()));
         let stop = Arc::new(AtomicBool::new(false));
         if opts.start_immediately {
             let mut sh = shared.lock().unwrap();
             sh.started = true;
-            sh.world = Some(FakeSim::from_config(match_config(opts.slot_count)).unwrap());
+            sh.world = Some(W::from_config(match_config(opts.slot_count)).unwrap());
         }
         {
             let (sh, st, o) = (shared.clone(), stop.clone(), opts.clone());
@@ -235,7 +268,7 @@ impl FakeServer {
         FakeServer { addr, shared, stop }
     }
 
-    pub fn shared(&self) -> MutexGuard<'_, Shared> {
+    pub fn shared(&self) -> MutexGuard<'_, Shared<W>> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -247,14 +280,19 @@ impl FakeServer {
     }
 }
 
-impl Drop for FakeServer {
+impl<W: ServerSim> Drop for FakeServer<W> {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.kill_tcp();
     }
 }
 
-fn accept_loop(l: TcpListener, sh: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>, opts: ServerOpts) {
+fn accept_loop<W: ServerSim>(
+    l: TcpListener,
+    sh: Arc<Mutex<Shared<W>>>,
+    stop: Arc<AtomicBool>,
+    opts: ServerOpts,
+) {
     l.set_nonblocking(true).unwrap();
     while !stop.load(Ordering::Relaxed) {
         match l.accept() {
@@ -268,7 +306,12 @@ fn accept_loop(l: TcpListener, sh: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>, op
     }
 }
 
-fn handle_conn(mut s: TcpStream, sh: Arc<Mutex<Shared>>, opts: ServerOpts, port: u16) {
+fn handle_conn<W: ServerSim>(
+    mut s: TcpStream,
+    sh: Arc<Mutex<Shared<W>>>,
+    opts: ServerOpts,
+    port: u16,
+) {
     let _ = s.set_nodelay(true);
     let Ok(hello) = codec::read_frame::<_, C2S>(&mut s) else {
         return;
@@ -319,7 +362,7 @@ fn handle_conn(mut s: TcpStream, sh: Arc<Mutex<Shared>>, opts: ServerOpts, port:
             opts.client_slots.clone()
         };
         if !g.started && opts.start_on_connect && !spectator {
-            g.world = Some(FakeSim::from_config(match_config(opts.slot_count)).unwrap());
+            g.world = Some(W::from_config(match_config(opts.slot_count)).unwrap());
             g.started = true;
             let _ = codec::write_frame(
                 &mut w,
@@ -356,7 +399,12 @@ fn handle_conn(mut s: TcpStream, sh: Arc<Mutex<Shared>>, opts: ServerOpts, port:
     }
 }
 
-fn game_loop(udp: UdpSocket, sh: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>, opts: ServerOpts) {
+fn game_loop<W: ServerSim>(
+    udp: UdpSocket,
+    sh: Arc<Mutex<Shared<W>>>,
+    stop: Arc<AtomicBool>,
+    opts: ServerOpts,
+) {
     udp.set_nonblocking(true).unwrap();
     let udp = Arc::new(udp);
     let sender = ImpairedSender::new(udp.clone(), opts.down);
@@ -495,12 +543,13 @@ pub fn opts(addr: SocketAddr) -> ConnectOptions {
 }
 
 pub type TestClient = GenericClient<FakeSim>;
+pub type WorldClient = GenericClient<bg_sim::World>;
 
 /// Poll every ~5 ms for `dur`, calling `f` after each poll. Returns all events.
-pub fn pump(
-    c: &mut TestClient,
+pub fn pump<W: SimState>(
+    c: &mut GenericClient<W>,
     dur: Duration,
-    mut f: impl FnMut(&mut TestClient, &[ClientEvent]),
+    mut f: impl FnMut(&mut GenericClient<W>, &[ClientEvent]),
 ) -> Vec<ClientEvent> {
     let end = Instant::now() + dur;
     let mut all = Vec::new();
@@ -514,8 +563,8 @@ pub fn pump(
 }
 
 /// Poll until `pred` holds for an event or `timeout` passes.
-pub fn wait_for(
-    c: &mut TestClient,
+pub fn wait_for<W: SimState>(
+    c: &mut GenericClient<W>,
     timeout: Duration,
     mut pred: impl FnMut(&ClientEvent) -> bool,
 ) -> Option<ClientEvent> {

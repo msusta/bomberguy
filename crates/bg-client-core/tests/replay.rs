@@ -79,10 +79,9 @@ fn truncated_replay_keeps_complete_frames() {
 }
 
 #[test]
-#[ignore = "needs sim"]
 fn real_world_replay_seek_equals_linear() {
     let path = temp_path("world");
-    write_replay(&path, &match_config(4), 1300);
+    write_replay(&path, &match_config(4), 2500);
     let mut linear = ReplayPlayer::open(&path).unwrap();
     let mut sums = vec![linear.world().checksum()];
     for _ in 0..linear.last_tick() {
@@ -90,7 +89,7 @@ fn real_world_replay_seek_equals_linear() {
         sums.push(linear.world().checksum());
     }
     let mut p = ReplayPlayer::open(&path).unwrap();
-    for &t in &[1000u32, 5, 1299, 600, 0, 1250] {
+    for &t in &[2000u32, 5, 2499, 600, 0, 1250, 1900] {
         p.seek(t);
         assert_eq!(p.world().tick, t);
         assert_eq!(p.world().checksum(), sums[t as usize]);
