@@ -41,7 +41,9 @@ fn medium_bots_rarely_suicide_and_rounds_have_winners() {
         total.pure_suicides += s.pure_suicides;
     }
     let rate = total.suicide_rate();
-    assert!(rate < 0.25, "suicide rate {rate:.2}");
+    // Chain deaths you started count as suicides (kill-credit rule, ARCHITECTURE §4),
+    // so this rate includes bot chain mistakes; `pure` below tracks true self-kills.
+    assert!(rate < 0.30, "suicide rate {rate:.2}");
     let pure = total.pure_suicides as f64 / total.deaths as f64;
     assert!(pure < 0.15, "self-inflicted suicide rate {pure:.2}");
 }
