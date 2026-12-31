@@ -234,3 +234,95 @@ impl Drop for TestClient {
         let _ = self.tcp.shutdown(std::net::Shutdown::Both);
     }
 }
+
+/// Tracks received frames per tick and the highest contiguous tick.
+#[derive(Default)]
+pub struct Collector {
+    pub frames: std::collections::BTreeMap<u32, bg_proto::Frame>,
+    pub contiguous: u32,
+    pub server_tick: u32,
+    pub input_ack: u32,
+    pub lead: i16,
+    pub packets: u32,
+}
+
+impl Collector {
+    pub fn absorb(
+        &mut self,
+        server_tick: u32,
+        input_ack: u32,
+        lead: i16,
+        frames: &[bg_proto::Frame],
+    ) {
+        self.packets += 1;
+        self.server_tick = self.server_tick.max(server_tick);
+        self.input_ack = input_ack;
+        self.lead = lead;
+        for f in frames {
+            self.frames.entry(f.tick).or_insert_with(|| f.clone());
+        }
+        while self.frames.contains_key(&(self.contiguous + 1)) {
+            self.contiguous += 1;
+        }
+    }
+
+    /// Receive and ack (empty inputs) until `done` or timeout.
+    pub fn pump(
+        &mut self,
+        c: &TestClient,
+        timeout: Duration,
+        mut done: impl FnMut(&Collector) -> bool,
+    ) -> bool {
+        let end = Instant::now() + timeout;
+        while Instant::now() < end {
+            if let Some(UdpS2C::Frames {
+                server_tick,
+                input_ack,
+                lead,
+                frames,
+            }) = c.udp_recv()
+            {
+                self.absorb(server_tick, input_ack, lead, &frames);
+                c.send_inputs(self.contiguous, 0, vec![]);
+            }
+            if done(self) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Start a server and a 2-player match. Both clients are UDP-bound before the start.
+pub fn two_player_match(
+    config: ServerConfig,
+) -> (
+    ServerHandle,
+    TestClient,
+    TestClient,
+    bg_sim::MatchConfig,
+    u8,
+    u8,
+) {
+    let server = start(config);
+    let mut a = TestClient::connect(server.game_addr, "alice");
+    let mut b = TestClient::connect(server.game_addr, "bob");
+    a.bind_udp();
+    b.bind_udp();
+    a.send(&C2S::StartMatch);
+    let Some(S2C::MatchStart { config, your_slots }) =
+        a.wait_for(T, |m| matches!(m, S2C::MatchStart { .. }))
+    else {
+        panic!("no MatchStart for a: {:?}", a.seen)
+    };
+    let Some(S2C::MatchStart {
+        your_slots: b_slots,
+        ..
+    }) = b.wait_for(T, |m| matches!(m, S2C::MatchStart { .. }))
+    else {
+        panic!("no MatchStart for b")
+    };
+    assert_eq!(your_slots.len(), 1);
+    assert_eq!(b_slots.len(), 1);
+    (server, a, b, config, your_slots[0].1, b_slots[0].1)
+}
