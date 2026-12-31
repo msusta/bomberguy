@@ -19,9 +19,11 @@ impl Rect {
     pub fn new(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect { x, y, w, h }
     }
+    #[cfg(test)]
     pub fn contains(&self, px: f32, py: f32) -> bool {
         px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
     }
+    #[cfg(test)]
     pub fn inside(&self, outer: &Rect) -> bool {
         const E: f32 = 0.01;
         self.x >= outer.x - E
@@ -52,8 +54,12 @@ pub struct MapView {
 
 impl MapView {
     /// Logical map pixel -> screen pixel.
-    pub fn to_screen(&self, lx: f32, ly: f32) -> (f32, f32) {
-        (self.origin_x + lx * self.scale, self.origin_y + ly * self.scale)
+    #[cfg(test)]
+    pub fn project(self, lx: f32, ly: f32) -> (f32, f32) {
+        (
+            self.origin_x + lx * self.scale,
+            self.origin_y + ly * self.scale,
+        )
     }
 }
 
@@ -189,8 +195,7 @@ mod tests {
                         let (lw, lh) = map_logical_size(w, h);
                         // Uses the space: one dimension is (nearly) full unless integer snapped.
                         if !integer {
-                            let fill =
-                                (v.rect.w / gl.map_area.w).max(v.rect.h / gl.map_area.h);
+                            let fill = (v.rect.w / gl.map_area.w).max(v.rect.h / gl.map_area.h);
                             assert!(fill > 0.99, "{fill}");
                         }
                         assert!((v.rect.w - lw * v.scale).abs() < 0.01);
@@ -222,8 +227,8 @@ mod tests {
     fn to_screen_maps_tiles() {
         let v = fit_map(Rect::new(0.0, 0.0, 480.0, 440.0), 15, 13, true);
         assert_eq!(v.scale, 1.0);
-        assert_eq!(v.to_screen(0.0, 0.0), (0.0, MAP_TOP_PAD));
-        assert_eq!(v.to_screen(32.0, 32.0), (32.0, 32.0 + MAP_TOP_PAD));
+        assert_eq!(v.project(0.0, 0.0), (0.0, MAP_TOP_PAD));
+        assert_eq!(v.project(32.0, 32.0), (32.0, 32.0 + MAP_TOP_PAD));
     }
 
     #[test]

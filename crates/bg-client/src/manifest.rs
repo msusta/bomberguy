@@ -280,7 +280,10 @@ fn merge_sheet(base: &mut SheetDef, raw: Option<RawSheet>) {
     if let Some(f) = r.file {
         base.file = f;
     }
-    if let Some(c) = r.cell.filter(|c| c[0] > 0 && c[1] > 0 && c[0] <= 1024 && c[1] <= 1024) {
+    if let Some(c) = r
+        .cell
+        .filter(|c| c[0] > 0 && c[1] > 0 && c[0] <= 1024 && c[1] <= 1024)
+    {
         base.cell = c;
     }
     if let Some(c) = r.columns.filter(|c| (1..=256).contains(c)) {
@@ -354,7 +357,9 @@ pub fn find_assets_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("BOMBERGUY_ASSETS") {
         candidates.push(PathBuf::from(p));
     }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
     {
         candidates.push(dir.join("assets"));
     }
@@ -423,13 +428,19 @@ mod tests {
         std::fs::write(dir.join("manifest.toml"), "[[[").unwrap();
         assert_eq!(Manifest::load(&dir), Manifest::default());
         std::fs::remove_dir_all(&dir).ok();
-        assert_eq!(Manifest::load(Path::new("/nonexistent")), Manifest::default());
+        assert_eq!(
+            Manifest::load(Path::new("/nonexistent")),
+            Manifest::default()
+        );
     }
 
     #[test]
     fn cell_rects() {
         let m = Manifest::default();
-        assert_eq!(m.tiles.cell_rect("soft_breaking", 2, 0), (6 * 32, 0, 32, 40));
+        assert_eq!(
+            m.tiles.cell_rect("soft_breaking", 2, 0),
+            (6 * 32, 0, 32, 40)
+        );
         assert_eq!(m.tiles.cell_rect("sudden_death", 0, 0), (8 * 32, 0, 32, 40));
         assert_eq!(m.flames.cell_rect("vertical", 1, 0), (32, 2 * 32, 32, 32));
         assert_eq!(m.powerups.cell_rect("skull", 1, 0), (32, 10 * 32, 32, 32));

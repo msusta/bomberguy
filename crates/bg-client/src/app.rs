@@ -1,7 +1,7 @@
 //! Application state machine. Pure: it consumes navigation intents, client events and
 //! discovery results, and emits `Effect`s that the runtime (macroquad layer) executes.
 
-use crate::input::{Action, Device, InputFrame, Nav, is_reserved_key};
+use crate::input::{Bind, Device, InputFrame, Nav, is_reserved_key};
 use crate::lobby_ui::{self, LobbyItem};
 use crate::settings::{Settings, sanitize_name};
 use bg_client_core::ClientEvent;
@@ -17,8 +17,13 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     /// Start the embedded server, then connect to it as host.
-    Host { practice: bool },
-    Connect { addr: SocketAddr, spectator: bool },
+    Host {
+        practice: bool,
+    },
+    Connect {
+        addr: SocketAddr,
+        spectator: bool,
+    },
     Send(C2S),
     /// Leave the server (if connected) and shut down the embedded server (if hosting).
     Disconnect,
@@ -27,7 +32,6 @@ pub enum Effect {
     ScanReplays,
     OpenReplay(PathBuf),
     CloseReplay,
-    ReplaySeek(u32),
     SaveSettings,
     SetFullscreen(bool),
     PlaySfx(&'static str),
@@ -254,13 +258,17 @@ impl GameUi {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
-    MainMenu { sel: usize },
+    MainMenu {
+        sel: usize,
+    },
     Browser(Browser),
     Settings(SettingsUi),
     Rebind(RebindUi),
     Replays(ReplayList),
     ReplayView(ReplayViewUi),
-    Connecting { label: String },
+    Connecting {
+        label: String,
+    },
     Lobby(LobbyUi),
     InGame(GameUi),
     VersionMismatch {
@@ -268,7 +276,10 @@ pub enum Screen {
         server_build: String,
         download_url: Option<String>,
     },
-    Message { title: String, text: String },
+    Message {
+        title: String,
+        text: String,
+    },
 }
 
 /// State of the current server session.
@@ -411,7 +422,8 @@ impl App {
     pub fn on_discovery(&mut self, servers: Vec<(SocketAddr, ServerInfo)>) {
         if let Screen::Browser(b) = &mut self.screen {
             b.servers = servers;
-            b.servers.sort_by(|a, b| a.1.name.cmp(&b.1.name).then(a.0.cmp(&b.0)));
+            b.servers
+                .sort_by(|a, b| a.1.name.cmp(&b.1.name).then(a.0.cmp(&b.0)));
             let n = b.rows().len();
             b.sel = b.sel.min(n - 1);
         }
@@ -468,7 +480,10 @@ impl App {
             }
             ClientEvent::Lobby(state) => {
                 let in_lobby = matches!(state.phase, LobbyPhase::Lobby);
-                if let Some(me) = s.client_id.and_then(|id| state.clients.iter().find(|c| c.id == id)) {
+                if let Some(me) = s
+                    .client_id
+                    .and_then(|id| state.clients.iter().find(|c| c.id == id))
+                {
                     s.is_host = me.is_host;
                     s.ready = me.ready;
                     s.spectator = me.spectator;
@@ -481,6 +496,15 @@ impl App {
                         } else {
                             self.screen = Screen::Lobby(LobbyUi::default());
                         }
+                    }
+                    Screen::Connecting { .. } | Screen::Lobby(_) if !in_lobby => {
+                        // Joined (or rejoined) while a match runs: the server sends a
+                        // StateSync instead of MatchStart, so watch until our next round.
+                        let projector = s.spectator;
+                        self.screen = Screen::InGame(GameUi {
+                            projector,
+                            ..Default::default()
+                        });
                     }
                     Screen::Connecting { .. } => self.screen = Screen::Lobby(LobbyUi::default()),
                     _ => {}
@@ -757,7 +781,10 @@ impl App {
 
     fn rebind(&mut self, mut r: RebindUi, nav: &Nav, frame: &InputFrame) -> Screen {
         if r.waiting {
-            if frame.keyboard.was_pressed(macroquad::input::KeyCode::Escape) {
+            if frame
+                .keyboard
+                .was_pressed(macroquad::input::KeyCode::Escape)
+            {
                 r.waiting = false;
                 return Screen::Rebind(r);
             }
@@ -768,7 +795,7 @@ impl App {
                 .map(|k| k.0)
                 .find(|k| !is_reserved_key(*k));
             if let Some(k) = key {
-                let action = Action::ALL[r.sel % 6];
+                let action = Bind::ALL[r.sel % 6];
                 let layout = if r.sel < 6 {
                     &mut self.settings.keys_a
                 } else {
@@ -849,9 +876,8 @@ impl App {
 
     /// Seek request relative to `cur` (called by runtime with the player's tick).
     pub fn replay_seek_target(nav: &Nav, cur: u32, last: u32) -> Option<u32> {
-        let step = |secs: i64| {
-            (cur as i64 + secs * bg_sim::TICK_HZ as i64).clamp(0, last as i64) as u32
-        };
+        let step =
+            |secs: i64| (cur as i64 + secs * bg_sim::TICK_HZ as i64).clamp(0, last as i64) as u32;
         if nav.left {
             Some(step(-5))
         } else if nav.right {
@@ -946,7 +972,8 @@ impl App {
             }
             LobbyItem::Spectator => {
                 s.spectator = !s.spectator;
-                self.effects.push(Effect::Send(C2S::SetSpectator(s.spectator)));
+                self.effects
+                    .push(Effect::Send(C2S::SetSpectator(s.spectator)));
             }
             LobbyItem::Team(i) => {
                 let teams = match lobby.settings.mode {
@@ -1184,7 +1211,13 @@ mod tests {
         let mut app = App::new(Settings::default());
         app.update(&confirm(), &frame());
         assert!(matches!(app.screen, Screen::Connecting { .. }));
-        assert_eq!(app.take_effects(), vec![Effect::PlaySfx("ui_select"), Effect::Host { practice: true }]);
+        assert_eq!(
+            app.take_effects(),
+            vec![
+                Effect::PlaySfx("ui_select"),
+                Effect::Host { practice: true }
+            ]
+        );
         assert!(app.session.as_ref().unwrap().hosting);
         app.on_client_event(ClientEvent::Connected {
             client_id: 1,
@@ -1302,7 +1335,13 @@ mod tests {
         if let Screen::Lobby(l) = &mut app.screen {
             l.sel = mode_idx;
         }
-        app.update(&Nav { right: true, ..nav() }, &frame());
+        app.update(
+            &Nav {
+                right: true,
+                ..nav()
+            },
+            &frame(),
+        );
         let fx = app.take_effects();
         assert!(fx.iter().any(|e| matches!(e, Effect::Send(C2S::UpdateSettings(s)) if s.mode == Mode::Teams { teams: 2 })));
         let start = items.iter().position(|i| *i == LobbyItem::Start).unwrap();
@@ -1317,12 +1356,24 @@ mod tests {
     fn lobby_guest_ready_and_chat() {
         let mut app = connected_app(false);
         app.update(&confirm(), &frame());
-        assert!(app.take_effects().contains(&Effect::Send(C2S::SetReady(true))));
+        assert!(
+            app.take_effects()
+                .contains(&Effect::Send(C2S::SetReady(true)))
+        );
         app.update(&Nav { tab: true, ..nav() }, &frame());
         assert!(app.wants_text());
-        app.update(&Nav { chars: vec!['h', 'i'], ..nav() }, &frame());
+        app.update(
+            &Nav {
+                chars: vec!['h', 'i'],
+                ..nav()
+            },
+            &frame(),
+        );
         app.update(&confirm(), &frame());
-        assert!(app.take_effects().contains(&Effect::Send(C2S::Chat("hi".into()))));
+        assert!(
+            app.take_effects()
+                .contains(&Effect::Send(C2S::Chat("hi".into())))
+        );
         assert!(!app.wants_text());
     }
 
@@ -1342,7 +1393,10 @@ mod tests {
         };
         app.update(&nav(), &pad_south);
         let s = app.session.as_ref().unwrap();
-        assert_eq!(s.locals, vec![Device::KeyboardA, Device::KeyboardB, Device::Gamepad(2)]);
+        assert_eq!(
+            s.locals,
+            vec![Device::KeyboardA, Device::KeyboardB, Device::Gamepad(2)]
+        );
         let fx = app.take_effects();
         match fx.as_slice() {
             [Effect::Send(C2S::SetPlayers(p))] => {
@@ -1388,6 +1442,11 @@ mod tests {
         assert!(matches!(&app.screen, Screen::InGame(g) if g.back_to_lobby));
         app.update(&confirm(), &frame());
         assert!(matches!(app.screen, Screen::Lobby(_)));
+        // Joining mid-match (Lobby says InMatch, no MatchStarted) goes in-game.
+        let mut st = lobby_state(false);
+        st.phase = LobbyPhase::InMatch { round: 2 };
+        app.on_client_event(ClientEvent::Lobby(st));
+        assert!(matches!(app.screen, Screen::InGame(_)));
         // Aborted match (no result) goes straight back.
         app.on_client_event(ClientEvent::MatchStarted);
         app.on_client_event(ClientEvent::Lobby(lobby_state(false)));
@@ -1403,10 +1462,28 @@ mod tests {
             pads: vec![],
         };
         assert_eq!(app.game_inputs(&f), vec![(0, Input(Input::UP))]);
-        app.update(&Nav { menu: true, ..nav() }, &f);
+        app.update(
+            &Nav {
+                menu: true,
+                ..nav()
+            },
+            &f,
+        );
         assert_eq!(app.game_inputs(&f), vec![(0, Input::NONE)]);
-        app.update(&Nav { menu: true, ..nav() }, &f);
-        app.update(&Nav { chat: true, ..nav() }, &f);
+        app.update(
+            &Nav {
+                menu: true,
+                ..nav()
+            },
+            &f,
+        );
+        app.update(
+            &Nav {
+                chat: true,
+                ..nav()
+            },
+            &f,
+        );
         assert!(app.wants_text());
         assert_eq!(app.game_inputs(&f), vec![(0, Input::NONE)]);
     }
@@ -1415,15 +1492,30 @@ mod tests {
     fn host_game_menu_end_match_and_leave() {
         let mut app = connected_app(true);
         app.on_client_event(ClientEvent::MatchStarted);
-        app.update(&Nav { menu: true, ..nav() }, &frame());
+        app.update(
+            &Nav {
+                menu: true,
+                ..nav()
+            },
+            &frame(),
+        );
         let items = GameUi::menu_items(true);
-        let end = items.iter().position(|i| *i == GameMenuItem::EndMatch).unwrap();
+        let end = items
+            .iter()
+            .position(|i| *i == GameMenuItem::EndMatch)
+            .unwrap();
         for _ in 0..end {
             app.update(&down(), &frame());
         }
         app.update(&confirm(), &frame());
         assert!(app.take_effects().contains(&Effect::Send(C2S::EndMatch)));
-        app.update(&Nav { menu: true, ..nav() }, &frame());
+        app.update(
+            &Nav {
+                menu: true,
+                ..nav()
+            },
+            &frame(),
+        );
         app.update(&Nav { up: true, ..nav() }, &frame());
         app.update(&confirm(), &frame());
         assert_eq!(app.take_effects(), vec![Effect::Disconnect]);
@@ -1447,18 +1539,43 @@ mod tests {
         app.update(&down(), &frame()); // Name
         app.update(&confirm(), &frame());
         assert!(app.wants_text());
-        app.update(&Nav { backspace: true, chars: vec!['!'], ..nav() }, &frame());
+        app.update(
+            &Nav {
+                backspace: true,
+                chars: vec!['!'],
+                ..nav()
+            },
+            &frame(),
+        );
         app.update(&confirm(), &frame());
         assert_eq!(app.settings.profiles[0].name, "Playe!");
         app.update(&down(), &frame()); // Skin
         app.update(&down(), &frame()); // Color
-        app.update(&Nav { right: true, ..nav() }, &frame());
+        app.update(
+            &Nav {
+                right: true,
+                ..nav()
+            },
+            &frame(),
+        );
         assert_eq!(app.settings.profiles[0].color, 1);
         app.update(&down(), &frame()); // Master
-        app.update(&Nav { left: true, ..nav() }, &frame());
+        app.update(
+            &Nav {
+                left: true,
+                ..nav()
+            },
+            &frame(),
+        );
         assert_eq!(app.settings.master_volume, 70);
         app.take_effects();
-        app.update(&Nav { back: true, ..nav() }, &frame());
+        app.update(
+            &Nav {
+                back: true,
+                ..nav()
+            },
+            &frame(),
+        );
         assert!(app.take_effects().contains(&Effect::SaveSettings));
     }
 
@@ -1499,9 +1616,15 @@ mod tests {
         assert_eq!(n, 2);
         v.playing = false;
         assert_eq!(v.advance(1.0), 0);
-        let left = Nav { left: true, ..nav() };
+        let left = Nav {
+            left: true,
+            ..nav()
+        };
         assert_eq!(App::replay_seek_target(&left, 100, 1000), Some(0));
-        let pu = Nav { page_up: true, ..nav() };
+        let pu = Nav {
+            page_up: true,
+            ..nav()
+        };
         assert_eq!(App::replay_seek_target(&pu, 100, 1000), Some(1000));
         assert_eq!(App::replay_seek_target(&nav(), 100, 1000), None);
     }

@@ -10,6 +10,7 @@ pub struct Pixmap {
 
 pub type Rgba = [u8; 4];
 
+#[cfg(test)]
 pub const CLEAR: Rgba = [0, 0, 0, 0];
 
 pub fn rgba(r: u8, g: u8, b: u8) -> Rgba {
@@ -33,7 +34,12 @@ impl Pixmap {
 
     pub fn get(&self, x: u32, y: u32) -> Rgba {
         let i = ((y * self.width + x) * 4) as usize;
-        [self.data[i], self.data[i + 1], self.data[i + 2], self.data[i + 3]]
+        [
+            self.data[i],
+            self.data[i + 1],
+            self.data[i + 2],
+            self.data[i + 3],
+        ]
     }
 
     /// Alpha-blended pixel write; out-of-bounds is ignored.
@@ -66,13 +72,6 @@ impl Pixmap {
                 self.put(xx, yy, c);
             }
         }
-    }
-
-    pub fn rect_outline(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgba) {
-        self.fill_rect(x, y, w, 1, c);
-        self.fill_rect(x, y + h - 1, w, 1, c);
-        self.fill_rect(x, y, 1, h, c);
-        self.fill_rect(x + w - 1, y, 1, h, c);
     }
 
     pub fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, c: Rgba) {
@@ -129,6 +128,7 @@ impl Pixmap {
     }
 
     /// Crop a sub-rectangle (clamped to bounds).
+    #[cfg(test)]
     pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Pixmap {
         let mut out = Pixmap::new(w, h);
         for yy in 0..h {

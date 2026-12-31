@@ -95,7 +95,7 @@ pub fn is_key_pixel(r: u8, g: u8, b: u8) -> bool {
 /// relative to full brightness so shading in the key range survives.
 pub fn tint_rgba(bytes: &mut [u8], target: [u8; 3]) {
     let (th, ts, tv) = rgb_to_hsv(target[0], target[1], target[2]);
-    for px in bytes.chunks_exact_mut(4) {
+    for px in bytes.as_chunks_mut::<4>().0 {
         if px[3] == 0 || !is_key_pixel(px[0], px[1], px[2]) {
             continue;
         }
@@ -117,7 +117,11 @@ mod tests {
         assert!(PALETTE.len() >= 20);
         for (i, a) in PALETTE.iter().enumerate() {
             for b in &PALETTE[i + 1..] {
-                let d: i32 = a.iter().zip(b).map(|(x, y)| (*x as i32 - *y as i32).abs()).sum();
+                let d: i32 = a
+                    .iter()
+                    .zip(b)
+                    .map(|(x, y)| (*x as i32 - *y as i32).abs())
+                    .sum();
                 assert!(d > 60, "{a:?} vs {b:?} too similar");
             }
         }
@@ -129,7 +133,10 @@ mod tests {
             let (h, s, v) = rgb_to_hsv(c[0], c[1], c[2]);
             let back = hsv_to_rgb(h, s, v);
             for k in 0..3 {
-                assert!((back[k] as i32 - c[k] as i32).abs() <= 1, "{c:?} -> {back:?}");
+                assert!(
+                    (back[k] as i32 - c[k] as i32).abs() <= 1,
+                    "{c:?} -> {back:?}"
+                );
             }
         }
     }
@@ -145,7 +152,9 @@ mod tests {
 
     #[test]
     fn tint_keeps_brightness_and_ignores_others() {
-        let mut px = vec![255, 0, 255, 255, 128, 0, 128, 255, 10, 200, 10, 255, 255, 0, 255, 0];
+        let mut px = vec![
+            255, 0, 255, 255, 128, 0, 128, 255, 10, 200, 10, 255, 255, 0, 255, 0,
+        ];
         tint_rgba(&mut px, [0, 121, 241]);
         let (h1, _, v1) = rgb_to_hsv(px[0], px[1], px[2]);
         let (h2, _, v2) = rgb_to_hsv(px[4], px[5], px[6]);

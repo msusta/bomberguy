@@ -96,8 +96,14 @@ mod tests {
 
     #[test]
     fn addr_forms() {
-        assert_eq!(parse_addr("10.0.0.2").unwrap(), "10.0.0.2:47801".parse().unwrap());
-        assert_eq!(parse_addr(" 10.0.0.2:1 ").unwrap(), "10.0.0.2:1".parse().unwrap());
+        assert_eq!(
+            parse_addr("10.0.0.2").unwrap(),
+            "10.0.0.2:47801".parse().unwrap()
+        );
+        assert_eq!(
+            parse_addr(" 10.0.0.2:1 ").unwrap(),
+            "10.0.0.2:1".parse().unwrap()
+        );
         assert_eq!(parse_addr("localhost").unwrap().port(), 47801);
         assert!(parse_addr("").is_err());
         assert!(parse_addr("10.0.0.2:99999").is_err());

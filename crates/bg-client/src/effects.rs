@@ -81,7 +81,8 @@ impl Effects {
     /// Drop finished effects.
     pub fn prune(&mut self, tick: u32) {
         self.breaking.retain(|b| tick.saturating_sub(b.2) < 60);
-        self.falling.retain(|b| tick.saturating_sub(b.2) < FALL_TICKS);
+        self.falling
+            .retain(|b| tick.saturating_sub(b.2) < FALL_TICKS);
     }
 }
 
@@ -152,7 +153,9 @@ mod tests {
     #[test]
     fn blocks_and_prune() {
         let mut fx = Effects::default();
-        fx.on_event(5, &Event::SoftBlockDestroyed { x: 3, y: 4 }, false, &|_| None);
+        fx.on_event(5, &Event::SoftBlockDestroyed { x: 3, y: 4 }, false, &|_| {
+            None
+        });
         fx.on_event(5, &Event::BlockFell { x: 1, y: 1 }, false, &|_| None);
         assert_eq!(fx.breaking, vec![(3, 4, 5)]);
         assert!(fx.shake.trauma > 0.0);

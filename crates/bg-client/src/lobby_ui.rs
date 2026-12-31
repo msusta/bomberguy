@@ -161,7 +161,11 @@ pub fn adjust(
             n.fill_bots_to = (n.fill_bots_to as i32 + delta).clamp(0, max) as u8;
         }
         LobbyItem::BotDifficulty => {
-            let d = [BotDifficulty::Easy, BotDifficulty::Medium, BotDifficulty::Hard];
+            let d = [
+                BotDifficulty::Easy,
+                BotDifficulty::Medium,
+                BotDifficulty::Hard,
+            ];
             n.bot_difficulty = cycle(&d, &s.bot_difficulty, delta);
         }
         LobbyItem::AutoStart => n.auto_start = !n.auto_start,
@@ -233,7 +237,10 @@ pub fn label(item: LobbyItem, c: &LabelCtx) -> (String, Option<String>) {
         ),
         LobbyItem::SuddenDeath => ("Sudden death".into(), v(on_off(r.sudden_death))),
         LobbyItem::Ghosts => ("Revenge ghosts".into(), v(on_off(r.ghosts))),
-        LobbyItem::GhostRevive => ("Ghost revive on kill".into(), v(on_off(r.ghost_revive_on_kill))),
+        LobbyItem::GhostRevive => (
+            "Ghost revive on kill".into(),
+            v(on_off(r.ghost_revive_on_kill)),
+        ),
         LobbyItem::FriendlyFire => ("Friendly fire".into(), v(on_off(r.friendly_fire))),
         LobbyItem::Powerup(i) => (
             format!("Powerup: {}", POWERUP_LABELS[i as usize % 11]),
@@ -247,7 +254,10 @@ pub fn label(item: LobbyItem, c: &LabelCtx) -> (String, Option<String>) {
                 s.fill_bots_to.to_string()
             }),
         ),
-        LobbyItem::BotDifficulty => ("Bot difficulty".into(), v(difficulty_label(s.bot_difficulty).into())),
+        LobbyItem::BotDifficulty => (
+            "Bot difficulty".into(),
+            v(difficulty_label(s.bot_difficulty).into()),
+        ),
         LobbyItem::AddBot => ("Add bot".into(), None),
         LobbyItem::RemoveBot => (format!("Remove bot ({})", c.lobby.bots.len()), None),
         LobbyItem::AutoStart => ("Auto start when ready".into(), v(on_off(s.auto_start))),
@@ -272,13 +282,19 @@ mod tests {
     fn host_sees_settings_guest_does_not() {
         let s = LobbySettings::default();
         let guest = items(false, 1, &s);
-        assert_eq!(guest, vec![LobbyItem::Ready, LobbyItem::Spectator, LobbyItem::Leave]);
+        assert_eq!(
+            guest,
+            vec![LobbyItem::Ready, LobbyItem::Spectator, LobbyItem::Leave]
+        );
         let host = items(true, 1, &s);
         assert!(host.contains(&LobbyItem::Start));
         assert!(host.contains(&LobbyItem::Powerup(10)));
         let mut t = s.clone();
         t.mode = Mode::Teams { teams: 2 };
-        assert_eq!(items(false, 2, &t)[2..4], [LobbyItem::Team(0), LobbyItem::Team(1)]);
+        assert_eq!(
+            items(false, 2, &t)[2..4],
+            [LobbyItem::Team(0), LobbyItem::Team(1)]
+        );
     }
 
     #[test]
@@ -320,7 +336,13 @@ mod tests {
         let n = adjust(&s, LobbyItem::Map, -1, &maps).unwrap();
         assert_eq!(n.map, MapChoice::RandomNamed);
         let n = adjust(&s, LobbyItem::Map, 1, &[]).unwrap();
-        assert_eq!(n.map, MapChoice::Generated { width: 15, height: 13 });
+        assert_eq!(
+            n.map,
+            MapChoice::Generated {
+                width: 15,
+                height: 13
+            }
+        );
     }
 
     #[test]

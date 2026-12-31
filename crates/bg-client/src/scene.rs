@@ -16,7 +16,10 @@ pub enum Sheet {
     Powerups,
     Ghost,
     /// Player skin tinted with a palette color.
-    Player { skin: u16, color: u8 },
+    Player {
+        skin: u16,
+        color: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,7 +39,11 @@ pub struct Sprite {
 pub enum DrawCmd {
     Sprite(Sprite),
     /// Ground shadow (ellipse) for airborne bombs.
-    Shadow { x: f32, y: f32, r: f32 },
+    Shadow {
+        x: f32,
+        y: f32,
+        r: f32,
+    },
     NameTag {
         x: f32,
         y: f32,
@@ -85,7 +92,15 @@ impl SceneInput<'_> {
     }
 }
 
-fn sprite(def: &SheetDef, sheet: Sheet, anim: &str, frame: u32, row: u32, x: f32, y: f32) -> Sprite {
+fn sprite(
+    def: &SheetDef,
+    sheet: Sheet,
+    anim: &str,
+    frame: u32,
+    row: u32,
+    x: f32,
+    y: f32,
+) -> Sprite {
     let src = def.cell_rect(anim, frame, row);
     let k = TILE_PX / def.cell[0].max(1) as f32;
     Sprite {
@@ -137,7 +152,11 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
             let i = g.idx(x, y);
             let (px, py) = (x as f32 * TILE_PX, y as f32 * TILE_PX);
             let ord = x as i64;
-            let floor = if (x + y) % 2 == 0 { "floor" } else { "floor_alt" };
+            let floor = if (x + y) % 2 == 0 {
+                "floor"
+            } else {
+                "floor_alt"
+            };
             let cmd = DrawCmd::Sprite(sprite(&m.tiles, Sheet::Tiles, floor, 0, 0, px, py));
             push(&mut items, y as i32, Layer::Floor, ord, cmd);
             let flame = g.flames.get(i).copied().unwrap_or(0);
@@ -164,7 +183,8 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
                         } else {
                             "hard"
                         };
-                        let cmd = DrawCmd::Sprite(sprite(&m.tiles, Sheet::Tiles, name, 0, 0, px, py));
+                        let cmd =
+                            DrawCmd::Sprite(sprite(&m.tiles, Sheet::Tiles, name, 0, 0, px, py));
                         push(&mut items, y as i32, Layer::Block, ord, cmd);
                     }
                 }
@@ -182,8 +202,15 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
     for &(x, y, t0) in &s.fx.breaking {
         if let Some(f) = anim::breaking_frame(brk, tick.saturating_sub(t0)) {
             let (px, py) = (x as f32 * TILE_PX, y as f32 * TILE_PX);
-            let cmd =
-                DrawCmd::Sprite(sprite(&m.tiles, Sheet::Tiles, "soft_breaking", f, 0, px, py));
+            let cmd = DrawCmd::Sprite(sprite(
+                &m.tiles,
+                Sheet::Tiles,
+                "soft_breaking",
+                f,
+                0,
+                px,
+                py,
+            ));
             push(&mut items, y as i32, Layer::Block, x as i64, cmd);
         }
     }
@@ -213,7 +240,13 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
                 if let Some(p) = w.player(by) {
                     let (cx, cy) = player_center(s, p);
                     let spr = sprite(&m.bomb, Sheet::Bomb, name, f, 0, cx - 16.0, cy - 56.0);
-                    push(&mut items, to_tile(p.y), Layer::Player, by as i64 * 2 + 1 + 1000, DrawCmd::Sprite(spr));
+                    push(
+                        &mut items,
+                        to_tile(p.y),
+                        Layer::Player,
+                        by as i64 * 2 + 1 + 1000,
+                        DrawCmd::Sprite(spr),
+                    );
                 }
             }
             BombMotion::Flying { .. } => {
@@ -232,7 +265,13 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
             BombMotion::Still | BombMotion::Sliding { .. } => {
                 let ((bx, by), _) = geom::bomb_render_pos(b, prev, rt, s.alpha);
                 let spr = sprite(&m.bomb, Sheet::Bomb, name, f, 0, bx - 16.0, by - 16.0);
-                push(&mut items, to_tile(b.y), Layer::Bomb, (bx * 4.0) as i64, DrawCmd::Sprite(spr));
+                push(
+                    &mut items,
+                    to_tile(b.y),
+                    Layer::Bomb,
+                    (bx * 4.0) as i64,
+                    DrawCmd::Sprite(spr),
+                );
             }
         }
     }
@@ -264,7 +303,15 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
             let (cx, cy) = interp_pos(prev_pos, (p.x, p.y), s.alpha);
             let a = m.ghost.anim("ride");
             let f = anim::loop_frame(a, tick, 4);
-            let mut spr = sprite(&m.ghost, Sheet::Ghost, "ride", f, anim::dir_row(dir), cx - 16.0, cy - 24.0);
+            let mut spr = sprite(
+                &m.ghost,
+                Sheet::Ghost,
+                "ride",
+                f,
+                anim::dir_row(dir),
+                cx - 16.0,
+                cy - 24.0,
+            );
             spr.alpha = 0.85;
             overlay.push(DrawCmd::Sprite(spr));
             if s.name_tags {
@@ -273,13 +320,13 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
             continue;
         }
         let anims = |n: &str| m.players.anim(n);
-        let Some(PlayerSprite { anim, frame, row }) = anim::player_sprite(p, phase, tick, fx, &anims)
+        let Some(PlayerSprite { anim, frame, row }) =
+            anim::player_sprite(p, phase, tick, fx, &anims)
         else {
             continue;
         };
         let (cx, cy) = if anim == "die" {
-            s.fx
-                .death_pos
+            s.fx.death_pos
                 .get(slot)
                 .copied()
                 .flatten()
@@ -298,7 +345,13 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
             spr.alpha = anim::curse_alpha(p, tick);
         }
         let prow = (cy / TILE_PX).floor() as i32;
-        push(&mut items, prow, Layer::Player, (cx * 4.0) as i64, DrawCmd::Sprite(spr));
+        push(
+            &mut items,
+            prow,
+            Layer::Player,
+            (cx * 4.0) as i64,
+            DrawCmd::Sprite(spr),
+        );
         if s.name_tags && anim != "die" {
             tags.push(name_tag(p, cx, oy - 2.0, s.local_slots));
         }
@@ -370,7 +423,8 @@ pub(crate) mod tests {
         for y in 0..h {
             for x in 0..w {
                 let i = world.grid.idx(x, y);
-                let hard = x == 0 || y == 0 || x == w - 1 || y == h - 1 || (x % 2 == 0 && y % 2 == 0);
+                let hard =
+                    x == 0 || y == 0 || x == w - 1 || y == h - 1 || (x % 2 == 0 && y % 2 == 0);
                 world.grid.tiles[i] = if hard { Tile::Hard } else { Tile::Floor };
             }
         }
@@ -432,7 +486,10 @@ pub(crate) mod tests {
         let cmds = build_scene(&input(&w, &fx, &m));
         let sp = sprites(&cmds);
         let n_tiles = 15 * 13;
-        let floor_rects = [m.tiles.cell_rect("floor", 0, 0), m.tiles.cell_rect("floor_alt", 0, 0)];
+        let floor_rects = [
+            m.tiles.cell_rect("floor", 0, 0),
+            m.tiles.cell_rect("floor_alt", 0, 0),
+        ];
         assert!(sp[..n_tiles].iter().all(|s| floor_rects.contains(&s.src)));
         // After floors, y never decreases among in-map items (row order).
         let rest: Vec<&Sprite> = sp[n_tiles..]
@@ -440,20 +497,38 @@ pub(crate) mod tests {
             .filter(|s| !matches!(s.sheet, Sheet::Player { .. }))
             .collect();
         for pair in rest.windows(2) {
-            assert!(pair[1].y >= pair[0].y - 0.01, "{:?} then {:?}", pair[0], pair[1]);
+            assert!(
+                pair[1].y >= pair[0].y - 0.01,
+                "{:?} then {:?}",
+                pair[0],
+                pair[1]
+            );
         }
         // Players come after blocks of their row.
-        let p1 = sp.iter().position(|s| matches!(s.sheet, Sheet::Player { color: 1, .. })).unwrap();
+        let p1 = sp
+            .iter()
+            .position(|s| matches!(s.sheet, Sheet::Player { color: 1, .. }))
+            .unwrap();
         let block_row3 = sp
             .iter()
-            .rposition(|s| s.sheet == Sheet::Tiles && s.y == 3.0 * 32.0 && s.src != floor_rects[0] && s.src != floor_rects[1])
+            .rposition(|s| {
+                s.sheet == Sheet::Tiles
+                    && s.y == 3.0 * 32.0
+                    && s.src != floor_rects[0]
+                    && s.src != floor_rects[1]
+            })
             .unwrap();
         assert!(p1 > block_row3);
-        let soft = sp.iter().position(|s| s.src == m.tiles.cell_rect("soft", 0, 0)).unwrap();
+        let soft = sp
+            .iter()
+            .position(|s| s.src == m.tiles.cell_rect("soft", 0, 0))
+            .unwrap();
         assert!(soft > p1, "row 5 block after row 3 player");
         // Name tags last.
         assert!(matches!(cmds.last(), Some(DrawCmd::NameTag { .. })));
-        let tag_local = cmds.iter().any(|c| matches!(c, DrawCmd::NameTag { local: true, text, .. } if text == "P0"));
+        let tag_local = cmds
+            .iter()
+            .any(|c| matches!(c, DrawCmd::NameTag { local: true, text, .. } if text == "P0"));
         assert!(tag_local);
     }
 
@@ -469,7 +544,10 @@ pub(crate) mod tests {
         si.prev = Some(&prev);
         si.alpha = 0.5;
         let sp = sprites(&build_scene(&si));
-        let p = sp.iter().find(|s| matches!(s.sheet, Sheet::Player { color: 1, .. })).unwrap();
+        let p = sp
+            .iter()
+            .find(|s| matches!(s.sheet, Sheet::Player { color: 1, .. }))
+            .unwrap();
         let (ex, _) = player_origin(sub_to_px(tile_center(3) + 32), 0.0);
         assert!((p.x - ex).abs() < 0.01, "{} vs {ex}", p.x);
         prev.players[1].as_mut().unwrap().x = tile_center(9);
@@ -477,7 +555,10 @@ pub(crate) mod tests {
         si.prev = Some(&prev);
         si.alpha = 0.5;
         let sp = sprites(&build_scene(&si));
-        let p = sp.iter().find(|s| matches!(s.sheet, Sheet::Player { color: 1, .. })).unwrap();
+        let p = sp
+            .iter()
+            .find(|s| matches!(s.sheet, Sheet::Player { color: 1, .. }))
+            .unwrap();
         let (ex, _) = player_origin(sub_to_px(tile_center(3) + 64), 0.0);
         assert!((p.x - ex).abs() < 0.01, "snapped");
     }
@@ -492,10 +573,16 @@ pub(crate) mod tests {
         let mut si = input(&pred, &fx, &m);
         si.confirmed = Some(&conf);
         let sp = sprites(&build_scene(&si));
-        assert!(sp.iter().any(|s| matches!(s.sheet, Sheet::Player { color: 1, .. })));
+        assert!(
+            sp.iter()
+                .any(|s| matches!(s.sheet, Sheet::Player { color: 1, .. }))
+        );
         si.confirmed = Some(&pred);
         let sp = sprites(&build_scene(&si));
-        assert!(!sp.iter().any(|s| matches!(s.sheet, Sheet::Player { color: 1, .. })));
+        assert!(
+            !sp.iter()
+                .any(|s| matches!(s.sheet, Sheet::Player { color: 1, .. }))
+        );
     }
 
     #[test]
@@ -566,6 +653,10 @@ pub(crate) mod tests {
         let sp = sprites(&build_scene(&input(&w, &fx, &m)));
         let drawn: Vec<_> = sp.iter().filter(|s| s.src == sd).collect();
         assert_eq!(drawn.len(), 1);
-        assert_eq!(drawn[0].y, 3.0 * 32.0, "landed, drawn as sudden-death block");
+        assert_eq!(
+            drawn[0].y,
+            3.0 * 32.0,
+            "landed, drawn as sudden-death block"
+        );
     }
 }

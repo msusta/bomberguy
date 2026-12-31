@@ -179,12 +179,18 @@ mod tests {
         assert_eq!(len, 2 * (14 + 12) * SUB);
         let c = SUB / 2;
         assert_eq!(border_pos_to_sub(w, h, 0), (c, c, Dir::Down));
-        assert_eq!(border_pos_to_sub(w, h, 14 * SUB), (c + 14 * SUB, c, Dir::Left));
+        assert_eq!(
+            border_pos_to_sub(w, h, 14 * SUB),
+            (c + 14 * SUB, c, Dir::Left)
+        );
         assert_eq!(
             border_pos_to_sub(w, h, 26 * SUB),
             (c + 14 * SUB, c + 12 * SUB, Dir::Up)
         );
-        assert_eq!(border_pos_to_sub(w, h, 40 * SUB), (c, c + 12 * SUB, Dir::Right));
+        assert_eq!(
+            border_pos_to_sub(w, h, 40 * SUB),
+            (c, c + 12 * SUB, Dir::Right)
+        );
         // Wraps both ways.
         assert_eq!(border_pos_to_sub(w, h, len), border_pos_to_sub(w, h, 0));
         assert_eq!(border_pos_to_sub(w, h, -SUB), (c, c + SUB, Dir::Right));

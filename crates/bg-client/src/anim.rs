@@ -31,11 +31,6 @@ pub fn once_frame(a: AnimDef, elapsed: u32, default_fps: u32) -> Option<u32> {
     (f < a.frames.max(1)).then_some(f)
 }
 
-/// Length of a one-shot anim in ticks.
-pub fn once_len(a: AnimDef, default_fps: u32) -> u32 {
-    ticks_per_frame(a, default_fps) * a.frames.max(1)
-}
-
 /// What to draw for a player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerSprite {
@@ -182,7 +177,12 @@ pub fn countdown_number(until: u32, tick: u32) -> u32 {
 }
 
 /// Seconds left in the round (`None` = no limit or not playing).
-pub fn round_time_left(phase: &Phase, round_time_ticks: u32, round_start: u32, tick: u32) -> Option<u32> {
+pub fn round_time_left(
+    phase: &Phase,
+    round_time_ticks: u32,
+    round_start: u32,
+    tick: u32,
+) -> Option<u32> {
     match phase {
         Phase::Playing if round_time_ticks > 0 => {
             let end = round_start + round_time_ticks;
@@ -221,12 +221,29 @@ mod tests {
         p.moving = true;
         p.facing = Dir::Up;
         let frames: Vec<u32> = (0..24)
-            .map(|t| sprite(&p, &Phase::Playing, t, PlayerFx::default()).unwrap().frame)
+            .map(|t| {
+                sprite(&p, &Phase::Playing, t, PlayerFx::default())
+                    .unwrap()
+                    .frame
+            })
             .collect();
         // walk fps 10 -> 6 ticks per frame, 4 frames.
-        assert_eq!(&frames[..], &[[0u32; 6], [1; 6], [2; 6], [3; 6]].concat()[..]);
-        assert_eq!(sprite(&p, &Phase::Playing, 24, PlayerFx::default()).unwrap().frame, 0);
-        assert_eq!(sprite(&p, &Phase::Playing, 0, PlayerFx::default()).unwrap().row, 1);
+        assert_eq!(
+            &frames[..],
+            &[[0u32; 6], [1; 6], [2; 6], [3; 6]].concat()[..]
+        );
+        assert_eq!(
+            sprite(&p, &Phase::Playing, 24, PlayerFx::default())
+                .unwrap()
+                .frame,
+            0
+        );
+        assert_eq!(
+            sprite(&p, &Phase::Playing, 0, PlayerFx::default())
+                .unwrap()
+                .row,
+            1
+        );
     }
 
     #[test]
@@ -237,12 +254,18 @@ mod tests {
             placed_at: Some(100),
             died_at: None,
         };
-        assert_eq!(sprite(&p, &Phase::Playing, 105, fx).unwrap().anim, "place_bomb");
+        assert_eq!(
+            sprite(&p, &Phase::Playing, 105, fx).unwrap().anim,
+            "place_bomb"
+        );
         assert_eq!(sprite(&p, &Phase::Playing, 110, fx).unwrap().anim, "walk");
         p.carrying = Some(7);
         assert_eq!(sprite(&p, &Phase::Playing, 105, fx).unwrap().anim, "carry");
         p.stunned_until = 200;
-        assert_eq!(sprite(&p, &Phase::Playing, 105, fx).unwrap().anim, "stunned");
+        assert_eq!(
+            sprite(&p, &Phase::Playing, 105, fx).unwrap().anim,
+            "stunned"
+        );
         let won = Phase::RoundOver {
             outcome: RoundOutcome::Winner(3),
             until: 999,

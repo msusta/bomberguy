@@ -117,7 +117,10 @@ mod tests {
         assert_eq!(pr.initial_bots, 3);
         assert!(pr.bind.is_loopback());
         let fb = fallback_config(lan);
-        assert_eq!((fb.game_port, fb.discovery_port, fb.http_port), (0, None, Some(0)));
+        assert_eq!(
+            (fb.game_port, fb.discovery_port, fb.http_port),
+            (0, None, Some(0))
+        );
     }
 
     #[test]

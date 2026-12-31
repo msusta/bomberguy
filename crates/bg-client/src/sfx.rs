@@ -88,7 +88,6 @@ pub enum MusicCue {
     Battle,
     SuddenDeath,
     Victory,
-    Silence,
 }
 
 impl MusicCue {
@@ -98,7 +97,6 @@ impl MusicCue {
             MusicCue::Battle => Some("battle"),
             MusicCue::SuddenDeath => Some("sudden_death"),
             MusicCue::Victory => Some("victory"),
-            MusicCue::Silence => None,
         }
     }
 }
@@ -138,7 +136,10 @@ mod tests {
     fn unconfirmed_prediction_expires() {
         let mut f = SfxFilter::default();
         f.filter(10, &placed(1), true);
-        assert_eq!(f.filter(10 + WINDOW + 1, &placed(1), false), Some("bomb_place"));
+        assert_eq!(
+            f.filter(10 + WINDOW + 1, &placed(1), false),
+            Some("bomb_place")
+        );
     }
 
     #[test]
@@ -163,6 +164,6 @@ mod tests {
             }),
             MusicCue::SuddenDeath
         );
-        assert_eq!(MusicCue::Silence.slot(), None);
+        assert_eq!(MusicCue::Victory.slot(), Some("victory"));
     }
 }

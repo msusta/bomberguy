@@ -199,8 +199,10 @@ mod tests {
     fn file_roundtrip() {
         let dir = std::env::temp_dir().join(format!("bg-settings-{}", std::process::id()));
         let path = dir.join("sub/settings.toml");
-        let mut s = Settings::default();
-        s.integer_scaling = false;
+        let s = Settings {
+            integer_scaling: false,
+            ..Default::default()
+        };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         std::fs::remove_dir_all(&dir).ok();
@@ -208,8 +210,9 @@ mod tests {
 
     #[test]
     fn partial_and_broken_files() {
-        let s = Settings::from_toml("music_volume = 250\n[[profiles]]\nname = \"  Bob\\u0007  \"\n")
-            .unwrap();
+        let s =
+            Settings::from_toml("music_volume = 250\n[[profiles]]\nname = \"  Bob\\u0007  \"\n")
+                .unwrap();
         assert_eq!(s.music_volume, 100);
         assert_eq!(s.profiles.len(), 4);
         assert_eq!(s.profiles[0].name, "Bob");

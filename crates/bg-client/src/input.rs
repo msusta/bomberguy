@@ -27,7 +27,7 @@ impl Device {
 
 /// Logical game actions that can be rebound on keyboards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Action {
+pub enum Bind {
     Up,
     Down,
     Left,
@@ -36,23 +36,23 @@ pub enum Action {
     Action,
 }
 
-impl Action {
-    pub const ALL: [Action; 6] = [
-        Action::Up,
-        Action::Down,
-        Action::Left,
-        Action::Right,
-        Action::Bomb,
-        Action::Action,
+impl Bind {
+    pub const ALL: [Bind; 6] = [
+        Bind::Up,
+        Bind::Down,
+        Bind::Left,
+        Bind::Right,
+        Bind::Bomb,
+        Bind::Action,
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Action::Up => "Up",
-            Action::Down => "Down",
-            Action::Left => "Left",
-            Action::Right => "Right",
-            Action::Bomb => "Bomb",
-            Action::Action => "Action",
+            Bind::Up => "Up",
+            Bind::Down => "Down",
+            Bind::Left => "Left",
+            Bind::Right => "Right",
+            Bind::Bomb => "Bomb",
+            Bind::Action => "Action",
         }
     }
 }
@@ -95,24 +95,24 @@ impl KeyLayout {
             action: KeyCode::RightShift,
         }
     }
-    pub fn get(&self, a: Action) -> KeyCode {
+    pub fn get(&self, a: Bind) -> KeyCode {
         match a {
-            Action::Up => self.up,
-            Action::Down => self.down,
-            Action::Left => self.left,
-            Action::Right => self.right,
-            Action::Bomb => self.bomb,
-            Action::Action => self.action,
+            Bind::Up => self.up,
+            Bind::Down => self.down,
+            Bind::Left => self.left,
+            Bind::Right => self.right,
+            Bind::Bomb => self.bomb,
+            Bind::Action => self.action,
         }
     }
-    pub fn set(&mut self, a: Action, k: KeyCode) {
+    pub fn set(&mut self, a: Bind, k: KeyCode) {
         match a {
-            Action::Up => self.up = k,
-            Action::Down => self.down = k,
-            Action::Left => self.left = k,
-            Action::Right => self.right = k,
-            Action::Bomb => self.bomb = k,
-            Action::Action => self.action = k,
+            Bind::Up => self.up = k,
+            Bind::Down => self.down = k,
+            Bind::Left => self.left = k,
+            Bind::Right => self.right = k,
+            Bind::Bomb => self.bomb = k,
+            Bind::Action => self.action = k,
         }
     }
 }
@@ -155,10 +155,12 @@ impl KeyboardSnapshot {
     pub fn was_pressed(&self, k: KeyCode) -> bool {
         self.pressed.contains(&KeyCodeOrd(k))
     }
+    #[cfg(test)]
     pub fn with_down(mut self, keys: &[KeyCode]) -> Self {
         self.down.extend(keys.iter().map(|k| KeyCodeOrd(*k)));
         self
     }
+    #[cfg(test)]
     pub fn with_pressed(mut self, keys: &[KeyCode]) -> Self {
         self.pressed.extend(keys.iter().map(|k| KeyCodeOrd(*k)));
         self
@@ -322,7 +324,12 @@ impl InputFrame {
             projector: p(KeyCode::F2),
         };
         if text_focus {
-            n.chars = k.chars.iter().copied().filter(|c| !c.is_control()).collect();
+            n.chars = k
+                .chars
+                .iter()
+                .copied()
+                .filter(|c| !c.is_control())
+                .collect();
         } else {
             n.up |= p(KeyCode::W);
             n.down |= p(KeyCode::S);
@@ -404,13 +411,104 @@ macro_rules! keys {
 }
 
 keys!(
-    Space, Apostrophe, Comma, Minus, Period, Slash, Key0, Key1, Key2, Key3, Key4, Key5, Key6,
-    Key7, Key8, Key9, Semicolon, Equal, A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S,
-    T, U, V, W, X, Y, Z, LeftBracket, Backslash, RightBracket, GraveAccent, Escape, Enter, Tab,
-    Backspace, Insert, Delete, Right, Left, Down, Up, PageUp, PageDown, Home, End, CapsLock, F1,
-    F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, Kp0, Kp1, Kp2, Kp3, Kp4, Kp5, Kp6, Kp7, Kp8,
-    Kp9, KpDecimal, KpDivide, KpMultiply, KpSubtract, KpAdd, KpEnter, LeftShift, LeftControl,
-    LeftAlt, RightShift, RightControl, RightAlt, Menu,
+    Space,
+    Apostrophe,
+    Comma,
+    Minus,
+    Period,
+    Slash,
+    Key0,
+    Key1,
+    Key2,
+    Key3,
+    Key4,
+    Key5,
+    Key6,
+    Key7,
+    Key8,
+    Key9,
+    Semicolon,
+    Equal,
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
+    I,
+    J,
+    K,
+    L,
+    M,
+    N,
+    O,
+    P,
+    Q,
+    R,
+    S,
+    T,
+    U,
+    V,
+    W,
+    X,
+    Y,
+    Z,
+    LeftBracket,
+    Backslash,
+    RightBracket,
+    GraveAccent,
+    Escape,
+    Enter,
+    Tab,
+    Backspace,
+    Insert,
+    Delete,
+    Right,
+    Left,
+    Down,
+    Up,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    CapsLock,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    Kp0,
+    Kp1,
+    Kp2,
+    Kp3,
+    Kp4,
+    Kp5,
+    Kp6,
+    Kp7,
+    Kp8,
+    Kp9,
+    KpDecimal,
+    KpDivide,
+    KpMultiply,
+    KpSubtract,
+    KpAdd,
+    KpEnter,
+    LeftShift,
+    LeftControl,
+    LeftAlt,
+    RightShift,
+    RightControl,
+    RightAlt,
+    Menu,
 );
 
 pub fn key_from_name(s: &str) -> Option<KeyCode> {
@@ -499,9 +597,15 @@ mod tests {
             }],
         };
         let (a, b) = (KeyLayout::default_a(), KeyLayout::default_b());
-        assert_eq!(f.device_input(Device::KeyboardA, &a, &b), Input(Input::LEFT));
+        assert_eq!(
+            f.device_input(Device::KeyboardA, &a, &b),
+            Input(Input::LEFT)
+        );
         assert_eq!(f.device_input(Device::KeyboardB, &a, &b), Input(Input::UP));
-        assert_eq!(f.device_input(Device::Gamepad(1), &a, &b), Input(Input::ACTION));
+        assert_eq!(
+            f.device_input(Device::Gamepad(1), &a, &b),
+            Input(Input::ACTION)
+        );
         assert_eq!(f.device_input(Device::Gamepad(7), &a, &b), Input::NONE);
     }
 

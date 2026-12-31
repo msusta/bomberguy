@@ -98,7 +98,11 @@ pub fn round_text(w: &World) -> String {
         Mode::FreeForAll => format!("Round {}  (first to {goal})", w.round),
         Mode::Teams { .. } => {
             let scores: Vec<String> = w.team_scores.iter().map(|s| s.to_string()).collect();
-            format!("Round {}  Teams {}  (first to {goal})", w.round, scores.join("-"))
+            format!(
+                "Round {}  Teams {}  (first to {goal})",
+                w.round,
+                scores.join("-")
+            )
         }
     }
 }
@@ -139,6 +143,7 @@ mod tests {
     #[test]
     fn texts() {
         let mut w = test_world(15, 13);
+        w.round_start_tick = w.tick;
         assert_eq!(timer_text(&w), "2:30");
         w.phase = Phase::Countdown { until: 150 };
         assert_eq!(overlay_text(&w).as_deref(), Some("1"));
