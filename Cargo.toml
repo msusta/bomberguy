@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+bg-sim = { path = "crates/bg-sim" }
+bg-proto = { path = "crates/bg-proto" }
+bg-server = { path = "crates/bg-server" }
+bg-client-core = { path = "crates/bg-client-core" }
+bg-bot = { path = "crates/bg-bot" }
+
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+toml = "0.8"
+lz4_flex = "0.11"
+crossbeam-channel = "0.5"
+tiny_http = "0.12"
+macroquad = { version = "0.4", features = ["audio"] }
+gilrs = "0.11"
+log = "0.4"
+env_logger = "0.11"
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+thiserror = "2"
+proptest = "1"
+serde_json = "1"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

@@ -1,0 +1,6 @@
+/target
+/dist
+/replays
+*.bgr
+stats.json
+.DS_Store

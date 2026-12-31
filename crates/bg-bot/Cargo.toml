@@ -1,0 +1,19 @@
+[package]
+name = "bg-bot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bomberguy-bots"
+path = "src/main.rs"
+
+[dependencies]
+bg-sim.workspace = true
+bg-client-core.workspace = true
+bg-proto.workspace = true
+serde.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
