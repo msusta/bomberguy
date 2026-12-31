@@ -1,8 +1,12 @@
 //! Embedded server configuration for "Host game" and "Practice".
 
-use bg_server::ServerConfig;
+use bg_client_core::ConnectOptions;
+use bg_proto::LocalPlayerInfo;
+use bg_proto::netsim::NetConditions;
+use bg_server::{ServerConfig, ServerHandle};
 use bg_sim::Rules;
 use std::hash::{BuildHasher, Hasher};
+use std::net::SocketAddr;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 
@@ -89,6 +93,44 @@ pub fn fallback_config(mut cfg: ServerConfig) -> ServerConfig {
     cfg
 }
 
+/// Start the embedded server (LAN falls back to free ports if the defaults are taken)
+/// and return it with the options to connect to it as host.
+pub fn start_embedded(
+    kind: HostKind,
+    host_name: &str,
+    players: Vec<LocalPlayerInfo>,
+    assets: &Path,
+    data: &Path,
+    replays: &Path,
+    netsim: NetConditions,
+) -> anyhow::Result<(ServerHandle, ConnectOptions)> {
+    let pw = random_password();
+    let cfg = server_config(kind, host_name, &pw, assets, data, replays);
+    let start = |cfg| {
+        std::panic::catch_unwind(|| bg_server::start(cfg))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("embedded server panicked on start")))
+    };
+    let handle = match start(cfg.clone()) {
+        Ok(h) => h,
+        Err(e) if kind == HostKind::Lan => {
+            log::warn!("default ports unavailable ({e:#}); retrying on free ports");
+            start(fallback_config(cfg))?
+        }
+        Err(e) => return Err(e),
+    };
+    log::info!("embedded server on {}", handle.game_addr);
+    let opts = ConnectOptions {
+        addr: SocketAddr::new(Ipv4Addr::LOCALHOST.into(), handle.game_addr.port()),
+        players,
+        admin_password: Some(pw),
+        spectator: false,
+        reconnect: None,
+        netsim,
+        auto_reconnect: false,
+    };
+    Ok((handle, opts))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +163,80 @@ mod tests {
             (fb.game_port, fb.discovery_port, fb.http_port),
             (0, None, Some(0))
         );
+    }
+
+    /// Headless end-to-end: Practice through the real embedded server and client-core,
+    /// driving the app state machine until the match runs with bots.
+    #[test]
+    fn practice_end_to_end() {
+        use crate::app::{App, Effect, Screen};
+        use crate::input::{InputFrame, Nav};
+        use bg_client_core::Client;
+        use std::time::{Duration, Instant};
+
+        let mut app = App::new(crate::settings::Settings::default());
+        app.update(
+            &Nav {
+                confirm: true,
+                ..Default::default()
+            },
+            &InputFrame::default(),
+        );
+        assert!(
+            app.take_effects()
+                .contains(&Effect::Host { practice: true })
+        );
+        let tmp = std::env::temp_dir().join(format!("bg-e2e-{}", std::process::id()));
+        let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets"));
+        let (mut server, opts) = start_embedded(
+            HostKind::Practice { bots: 2 },
+            "Test",
+            app.local_infos(),
+            assets,
+            &tmp,
+            &tmp.join("replays"),
+            NetConditions::default(),
+        )
+        .expect("server starts");
+        let mut client = Client::connect(opts).expect("connect");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut started = false;
+        let mut sent_start = false;
+        while Instant::now() < deadline {
+            for ev in client.poll(Instant::now()) {
+                app.on_client_event(ev);
+            }
+            for e in app.take_effects() {
+                if let Effect::Send(m) = e {
+                    client.send(m);
+                }
+            }
+            if !sent_start && matches!(app.screen, Screen::Lobby(_)) && app.is_host() {
+                let bots = app
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.lobby.as_ref())
+                    .map(|l| l.bots.len());
+                if bots == Some(2) {
+                    client.send(bg_proto::C2S::StartMatch);
+                    sent_start = true;
+                }
+            }
+            if matches!(app.screen, Screen::InGame(_))
+                && client.predicted().is_some_and(|w| w.tick > 30)
+            {
+                started = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(started, "match did not start; screen {:?}", app.screen);
+        let w = client.predicted().unwrap();
+        assert_eq!(w.players.iter().flatten().count(), 3, "host + 2 bots");
+        assert!(!client.my_slots().is_empty());
+        client.disconnect();
+        server.shutdown();
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]

@@ -22,7 +22,7 @@ use bg_proto::netsim::NetConditions;
 use bg_server::ServerHandle;
 use bg_sim::{Event, PlayerId, World};
 use macroquad::prelude::*;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -194,29 +194,27 @@ impl Runtime {
             && let Screen::ReplayView(v) = &mut self.app.screen
             && let Some(r) = self.replay.as_mut()
         {
-            {
-                let cur = r.player.world().tick;
-                if let Some(t) = App::replay_seek_target(&nav, cur, r.player.last_tick()) {
-                    r.player.seek(t);
-                    r.prev = None;
-                    self.fx.clear();
+            let cur = r.player.world().tick;
+            if let Some(t) = App::replay_seek_target(&nav, cur, r.player.last_tick()) {
+                r.player.seek(t);
+                r.prev = None;
+                self.fx.clear();
+            }
+            let n = v.advance(dt as f64);
+            for _ in 0..n {
+                if r.player.world().tick >= r.player.last_tick() {
+                    v.playing = false;
+                    break;
                 }
-                let n = v.advance(dt as f64);
-                for _ in 0..n {
-                    if r.player.world().tick >= r.player.last_tick() {
-                        v.playing = false;
-                        break;
-                    }
-                    r.prev = Some(r.player.world().clone());
-                    let evs = r.player.step();
-                    let tick = r.player.world().tick;
-                    for e in evs {
-                        let w = r.player.world();
-                        let pos = |id: PlayerId| w.player(id).map(|p| (p.x, p.y));
-                        self.fx.on_event(tick, &e, false, &pos);
-                        if let Some(s) = self.sfx_filter.filter(tick, &e, false) {
-                            self.audio.play(s);
-                        }
+                r.prev = Some(r.player.world().clone());
+                let evs = r.player.step();
+                let tick = r.player.world().tick;
+                for e in evs {
+                    let w = r.player.world();
+                    let pos = |id: PlayerId| w.player(id).map(|p| (p.x, p.y));
+                    self.fx.on_event(tick, &e, false, &pos);
+                    if let Some(s) = self.sfx_filter.filter(tick, &e, false) {
+                        self.audio.play(s);
                     }
                 }
             }
@@ -379,8 +377,6 @@ impl Runtime {
 
     /// Start the embedded server and connect to it as host.
     fn host(&mut self, practice: bool) -> anyhow::Result<()> {
-        let pw = host::random_password();
-        let name = self.app.settings.profiles[0].name.clone();
         let kind = if practice {
             HostKind::Practice {
                 bots: self.app.settings.practice_bots,
@@ -388,39 +384,17 @@ impl Runtime {
         } else {
             HostKind::Lan
         };
-        let data = config_dir();
-        let cfg = host::server_config(
+        let name = self.app.settings.profiles[0].name.clone();
+        let (handle, opts) = host::start_embedded(
             kind,
             &name,
-            &pw,
+            self.app.local_infos(),
             &self.assets,
-            &data,
+            &config_dir(),
             &PathBuf::from("replays"),
-        );
-        let start = |cfg| {
-            std::panic::catch_unwind(|| bg_server::start(cfg))
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("embedded server panicked on start")))
-        };
-        let handle = match start(cfg.clone()) {
-            Ok(h) => h,
-            Err(e) if !practice => {
-                log::warn!("default ports unavailable ({e:#}); retrying on free ports");
-                start(host::fallback_config(cfg))?
-            }
-            Err(e) => return Err(e),
-        };
-        let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), handle.game_addr.port());
-        log::info!("embedded server on {}", handle.game_addr);
+            self.netsim,
+        )?;
         self.server = Some(handle);
-        let opts = ConnectOptions {
-            addr,
-            players: self.app.local_infos(),
-            admin_password: Some(pw),
-            spectator: false,
-            reconnect: None,
-            netsim: self.netsim,
-            auto_reconnect: false,
-        };
         self.client = Some(Client::connect(opts)?);
         Ok(())
     }
