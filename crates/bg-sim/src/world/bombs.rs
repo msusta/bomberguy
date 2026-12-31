@@ -574,7 +574,10 @@ fn arm_shapes(d: Dir) -> (FlameShape, FlameShape) {
     }
 }
 
-fn set_flame(w: &mut World, i: usize, shape: FlameShape, owner: FlameOwner) {
+/// Light tile `i`. Kill credit: the first flame set on a tile this tick keeps it
+/// (`fresh[i]` marks tiles already lit this tick); a lingering flame from an earlier
+/// tick is overwritten.
+fn set_flame(w: &mut World, fresh: &mut [bool], i: usize, shape: FlameShape, owner: FlameOwner) {
     let g = &mut w.grid;
     let old = if g.flames[i] > 0 {
         g.flame_shape[i]
@@ -583,52 +586,71 @@ fn set_flame(w: &mut World, i: usize, shape: FlameShape, owner: FlameOwner) {
     };
     g.flames[i] = g.flames[i].max(w.config.rules.flame_ticks);
     g.flame_shape[i] = combine(old, shape);
-    g.flame_owner[i] = Some(owner);
+    if !fresh[i] {
+        fresh[i] = true;
+        g.flame_owner[i] = Some(owner);
+    }
 }
 
 const BURN_NONE: u8 = 0;
 const BURN_SOFT: u8 = 1;
 const BURN_POWERUP: u8 = 2;
 
+/// Explode every due bomb and their chain reactions (see ARCHITECTURE §4 "Kill credit").
+///
+/// Each exploding bomb carries a *credit* (`FlameOwner`) that is written into the
+/// flames it creates:
+/// - a bomb whose fuse ran out or that was remote-detonated: its own owner;
+/// - a bomb set off by a lingering flame from an earlier tick: that flame's owner;
+/// - a bomb hit by a flame this tick (chain): the credit of the bomb whose flame hit it.
+///
+/// Initial bombs are processed in bomb-list order (ascending id), chained bombs
+/// breadth-first after them. Where flames overlap this tick the first one keeps credit.
 pub(super) fn explode(w: &mut World, ev: &mut Vec<Event>) {
     let tick = w.tick;
-    let mut queue: Vec<usize> = Vec::new();
+    // (bomb index, credit)
+    let mut queue: Vec<(usize, FlameOwner)> = Vec::new();
     for (i, b) in w.bombs.iter().enumerate() {
         if !b.on_ground() {
             continue;
         }
+        let own = FlameOwner {
+            player: b.owner,
+            ghost: b.from_ghost,
+        };
         let (tx, ty) = b.tile();
         let lit = w.grid.in_bounds(tx, ty) && w.grid.flames[w.grid.idx(tx as u8, ty as u8)] > 0;
-        if b.explode_at <= tick || lit {
-            queue.push(i);
+        if b.explode_at <= tick {
+            queue.push((i, own));
+        } else if lit {
+            let ti = w.grid.idx(tx as u8, ty as u8);
+            queue.push((i, w.grid.flame_owner[ti].unwrap_or(own)));
         }
     }
     if queue.is_empty() {
         return;
     }
     let mut queued = vec![false; w.bombs.len()];
-    for &i in &queue {
+    for &(i, _) in &queue {
         queued[i] = true;
     }
+    let mut fresh = vec![false; w.grid.tiles.len()];
     let mut burn = vec![BURN_NONE; w.grid.tiles.len()];
     let mut destroyed: Vec<(u8, u8)> = Vec::new();
     let mut qi = 0;
     while qi < queue.len() {
-        let bi = queue[qi];
+        let (bi, owner) = queue[qi];
         qi += 1;
         let b = &w.bombs[bi];
         let (tx, ty) = b.tile();
-        let (bid, power, pierce) = (b.id, b.power as i32, b.kind == BombKind::Pierce);
-        let owner = FlameOwner {
-            player: b.owner,
-            ghost: b.from_ghost,
-        };
+        let (bid, bomb_owner, power) = (b.id, b.owner, b.power as i32);
+        let pierce = b.kind == BombKind::Pierce;
         if !w.grid.in_bounds(tx, ty) {
             continue;
         }
         let mut tiles = vec![(tx as u8, ty as u8)];
         let ci = w.grid.idx(tx as u8, ty as u8);
-        set_flame(w, ci, FlameShape::Center, owner);
+        set_flame(w, &mut fresh, ci, FlameShape::Center, owner);
         if let Tile::Powerup(kind) = w.grid.tiles[ci] {
             w.grid.tiles[ci] = Tile::Floor;
             burn[ci] = BURN_POWERUP;
@@ -655,12 +677,12 @@ pub(super) fn explode(w: &mut World, ev: &mut Vec<Event>) {
                 let shape = |stop: bool| if stop || last { end } else { mid };
                 // Tiles burned earlier this tick still stop flames.
                 if burn[i] == BURN_POWERUP {
-                    set_flame(w, i, end, owner);
+                    set_flame(w, &mut fresh, i, end, owner);
                     tiles.push((x as u8, y as u8));
                     break;
                 }
                 if burn[i] == BURN_SOFT || tile == Tile::Soft {
-                    set_flame(w, i, shape(!pierce), owner);
+                    set_flame(w, &mut fresh, i, shape(!pierce), owner);
                     tiles.push((x as u8, y as u8));
                     if tile == Tile::Soft {
                         w.grid.tiles[i] = Tile::Floor;
@@ -677,7 +699,7 @@ pub(super) fn explode(w: &mut World, ev: &mut Vec<Event>) {
                     break;
                 }
                 if let Tile::Powerup(kind) = tile {
-                    set_flame(w, i, end, owner);
+                    set_flame(w, &mut fresh, i, end, owner);
                     tiles.push((x as u8, y as u8));
                     w.grid.tiles[i] = Tile::Floor;
                     burn[i] = BURN_POWERUP;
@@ -689,12 +711,12 @@ pub(super) fn explode(w: &mut World, ev: &mut Vec<Event>) {
                     break;
                 }
                 let hit = ground_bomb_at(w, x, y);
-                set_flame(w, i, shape(hit.is_some()), owner);
+                set_flame(w, &mut fresh, i, shape(hit.is_some()), owner);
                 tiles.push((x as u8, y as u8));
                 if let Some(oi) = hit {
                     if !queued[oi] {
                         queued[oi] = true;
-                        queue.push(oi);
+                        queue.push((oi, owner));
                     }
                     break;
                 }
@@ -702,14 +724,15 @@ pub(super) fn explode(w: &mut World, ev: &mut Vec<Event>) {
         }
         ev.push(Event::BombExploded {
             bomb: bid,
-            owner: owner.player,
+            owner: bomb_owner,
             x: tx as u8,
             y: ty as u8,
             tiles,
         });
     }
-    queue.sort_unstable();
-    remove_bombs(w, &queue);
+    let mut gone: Vec<usize> = queue.iter().map(|q| q.0).collect();
+    gone.sort_unstable();
+    remove_bombs(w, &gone);
     for (x, y) in destroyed {
         if let Some(kind) = roll_drop(w) {
             let i = w.grid.idx(x, y);

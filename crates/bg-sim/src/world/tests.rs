@@ -553,6 +553,140 @@ fn suicide_and_draw() {
     assert_eq!(w.scores, vec![0, 0]);
 }
 
+fn owner_at(w: &World, x: u8, y: u8) -> Option<PlayerId> {
+    w.grid.flame_owner[w.grid.idx(x, y)].map(|o| o.player)
+}
+
+#[test]
+fn chained_bomb_kills_its_owner_credited_to_trigger() {
+    let mut w = world(3);
+    put(&mut w, 0, 1, 11);
+    put(&mut w, 1, 7, 3); // only in reach of B's own bomb
+    let t = w.tick + 1;
+    add_bomb(&mut w, 0, 5, 5, 2, t);
+    add_bomb(&mut w, 1, 7, 5, 2, t + 100);
+    let ev = tick(&mut w, &[]);
+    assert!(ev.contains(&Event::PlayerDied {
+        player: 1,
+        killer: Some(0)
+    }));
+    assert_eq!(w.stats[0].kills, 1);
+    assert_eq!(w.stats[1].suicides, 0);
+    assert_eq!(owner_at(&w, 9, 5), Some(0), "chained flames credited to A");
+    assert_eq!(owner_at(&w, 7, 3), Some(0));
+    // The event still names the bomb's real owner.
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        Event::BombExploded {
+            owner: 1,
+            x: 7,
+            y: 5,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn own_chain_is_suicide() {
+    let mut w = world(3);
+    put(&mut w, 0, 9, 5); // only in reach of B's chained bomb
+    let t = w.tick + 1;
+    add_bomb(&mut w, 0, 5, 5, 2, t);
+    add_bomb(&mut w, 1, 7, 5, 2, t + 100);
+    let ev = tick(&mut w, &[]);
+    assert!(ev.contains(&Event::PlayerDied {
+        player: 0,
+        killer: Some(0)
+    }));
+    assert_eq!(w.stats[0].suicides, 1);
+    assert_eq!(w.stats[1].kills, 0);
+}
+
+#[test]
+fn independent_same_tick_explosions_first_flame_keeps_credit() {
+    for first in [0u8, 1] {
+        let mut w = world(3);
+        put(&mut w, 0, 1, 11);
+        put(&mut w, 1, 13, 11);
+        put(&mut w, 2, 7, 5); // where both blasts overlap
+        let t = w.tick + 1;
+        let (a, b) = if first == 0 { (5, 9) } else { (9, 5) };
+        add_bomb(&mut w, first, a, 5, 2, t);
+        add_bomb(&mut w, 1 - first, b, 5, 2, t);
+        let ev = tick(&mut w, &[]);
+        assert!(ev.contains(&Event::PlayerDied {
+            player: 2,
+            killer: Some(first)
+        }));
+        assert_eq!(w.stats[first as usize].kills, 1);
+        assert_eq!(w.stats[1 - first as usize].kills, 0);
+    }
+}
+
+#[test]
+fn later_flame_overwrites_and_lingering_flame_trigger_gets_credit() {
+    let mut w = world(3);
+    put(&mut w, 0, 1, 11);
+    put(&mut w, 1, 13, 11);
+    let t = w.tick + 1;
+    add_bomb(&mut w, 0, 5, 5, 1, t);
+    tick(&mut w, &[]);
+    assert_eq!(owner_at(&w, 6, 5), Some(0));
+    // B's fresh flame over A's lingering one takes credit.
+    let t = w.tick + 1;
+    add_bomb(&mut w, 1, 7, 5, 1, t);
+    tick(&mut w, &[]);
+    assert_eq!(owner_at(&w, 6, 5), Some(1));
+    assert_eq!(owner_at(&w, 5, 5), Some(0));
+    // A bomb dropped into A's lingering flame is credited to A, wherever it reaches.
+    put(&mut w, 2, 5, 3);
+    let t = w.tick + 500;
+    add_bomb(&mut w, 1, 5, 5, 2, t);
+    let ev = tick(&mut w, &[]);
+    assert!(ev.contains(&Event::PlayerDied {
+        player: 2,
+        killer: Some(0)
+    }));
+}
+
+#[test]
+fn remote_detonation_chain_credits_remote_owner() {
+    let mut w = world(3);
+    put(&mut w, 0, 1, 11);
+    put(&mut w, 2, 9, 5);
+    plm(&mut w, 0).has_remote = true;
+    let rb = add_bomb(&mut w, 0, 5, 5, 2, u32::MAX);
+    w.bombs.iter_mut().find(|b| b.id == rb).unwrap().kind = BombKind::Remote;
+    let t = w.tick + 500;
+    add_bomb(&mut w, 1, 7, 5, 2, t);
+    let ev = tick(&mut w, &[(0, A)]);
+    assert!(ev.contains(&Event::PlayerDied {
+        player: 2,
+        killer: Some(0)
+    }));
+}
+
+#[test]
+fn ghost_chain_keeps_ghost_credit() {
+    let mut w = world_with(3, ghost_rules());
+    plm(&mut w, 2).life = LifeState::Ghost {
+        border_pos: 0,
+        cooldown: 100,
+    };
+    put(&mut w, 0, 1, 11);
+    put(&mut w, 1, 9, 5); // reached only by the chained bomb of player 0
+    let t = w.tick + 1;
+    add_bomb(&mut w, 2, 5, 5, 2, t);
+    w.bombs[0].from_ghost = true;
+    add_bomb(&mut w, 0, 7, 5, 2, t + 100);
+    let ev = tick(&mut w, &[]);
+    assert!(ev.contains(&Event::PlayerDied {
+        player: 1,
+        killer: Some(2)
+    }));
+    assert!(ev.contains(&Event::GhostRevived { player: 2 }));
+}
+
 #[test]
 fn round_and_match_flow() {
     let mut rules = test_rules();
