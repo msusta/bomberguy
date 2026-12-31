@@ -126,6 +126,22 @@ impl ServerHandle {
     pub fn is_running(&self) -> bool {
         !self.stop.load(Ordering::SeqCst) && self.game.as_ref().is_some_and(|g| !g.is_finished())
     }
+
+    /// Game addresses other machines on the LAN can connect to: every non-loopback
+    /// IPv4 interface address (private ranges first) with the game port. If the server
+    /// is bound to one specific address, only that one. Empty if there is no network
+    /// interface (only loopback), or the server is bound to loopback.
+    pub fn lan_addrs(&self) -> Vec<SocketAddr> {
+        let port = self.game_addr.port();
+        match self.game_addr.ip() {
+            ip if ip.is_loopback() => Vec::new(),
+            ip if !ip.is_unspecified() => vec![self.game_addr],
+            _ => bg_proto::lan::lan_ipv4()
+                .into_iter()
+                .map(|a| SocketAddr::new(IpAddr::V4(a.ip), port))
+                .collect(),
+        }
+    }
 }
 
 impl Drop for ServerHandle {

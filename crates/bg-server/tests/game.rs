@@ -521,3 +521,75 @@ fn tick_jitter() {
         max_dev
     );
 }
+
+/// A TCP drop mid-match marks the slot disconnected in the sim; reconnecting marks it
+/// connected again (both as `Command::SetConnected` in frames).
+#[test]
+fn tcp_drop_and_reconnect_issue_set_connected() {
+    let (server, a, b, _config, slot_a, _) = two_player_match(bg_server::ServerConfig {
+        reconnect_grace: Duration::from_secs(5),
+        ..test_config()
+    });
+    let has = |c: &Collector, connected: bool| {
+        c.frames.values().any(|f| {
+            f.commands.contains(&Command::SetConnected {
+                slot: slot_a,
+                connected,
+            })
+        })
+    };
+    let token = a.reconnect;
+    let mut col = Collector::default();
+    assert!(col.pump(&b, T, |c| c.server_tick > 3));
+    assert!(!has(&col, false));
+    drop(a);
+    assert!(col.pump(&b, T, |c| has(c, false)), "no SetConnected(false)");
+    assert!(!has(&col, true));
+    let mut h = hello(vec![player("alice")]);
+    if let C2S::Hello { reconnect, .. } = &mut h {
+        *reconnect = Some(token);
+    }
+    let _a2 = TestClient::connect_with(server.game_addr, h, NetConditions::default());
+    assert!(col.pump(&b, T, |c| has(c, true)), "no SetConnected(true)");
+    // The slot was kept, not released.
+    assert!(
+        col.frames
+            .values()
+            .all(|f| !f.commands.contains(&Command::Leave { slot: slot_a }))
+    );
+}
+
+/// `C2S::Leave` frees the slot at once (no reconnect grace), so a new client fits.
+#[test]
+fn leave_frees_slot_immediately() {
+    let mut cfg = bg_server::ServerConfig {
+        reconnect_grace: Duration::from_secs(60),
+        ..test_config()
+    };
+    cfg.rules.max_players = 2;
+    let (server, mut a, mut b, _config, slot_a, _) = two_player_match(cfg);
+    let id = a.client_id;
+    // Full: a third player is rejected.
+    assert!(
+        TestClient::try_connect_with(
+            server.game_addr,
+            hello(vec![player("carol")]),
+            NetConditions::default()
+        )
+        .is_err()
+    );
+    a.send(&C2S::Leave);
+    lobby(&mut b, |l| l.clients.iter().all(|c| c.id != id)).expect("a removed");
+    let mut col = Collector::default();
+    assert!(col.pump(&b, T, |c| {
+        c.frames
+            .values()
+            .any(|f| f.commands.contains(&Command::Leave { slot: slot_a }))
+    }));
+    let c = TestClient::try_connect_with(
+        server.game_addr,
+        hello(vec![player("carol")]),
+        NetConditions::default(),
+    );
+    assert!(c.is_ok(), "slot not freed: {:?}", c.err());
+}

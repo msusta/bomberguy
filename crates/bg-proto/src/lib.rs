@@ -3,13 +3,16 @@
 #![forbid(unsafe_code)]
 
 pub mod codec;
+pub mod lan;
 pub mod netsim;
 pub mod replay;
 
 use bg_sim::{Command, Input, MatchConfig, Mode, PlayerId, Rules};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+/// 2: `S2C::Ping` / `C2S::Pong` (server-measured lobby RTT); servers issue
+/// `Command::SetConnected` in frames.
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Exact build identity. Client and server must match (sim determinism).
 pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("BG_GIT_HASH"));
 
@@ -197,6 +200,10 @@ pub enum C2S {
         client_time_us: u64,
     },
     Leave,
+    /// Answer to `S2C::Ping`, echoing its timestamp unchanged.
+    Pong {
+        server_time_us: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +278,11 @@ pub enum S2C {
     Scoreboard(Vec<ScoreEntry>),
     Pong {
         client_time_us: u64,
+    },
+    /// Server-initiated round-trip probe (about once per second); answer with
+    /// `C2S::Pong`. Gives `LobbyClient::ping_ms` outside matches.
+    Ping {
+        server_time_us: u64,
     },
 }
 

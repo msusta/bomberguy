@@ -50,6 +50,10 @@ pub const MAX_INPUT_AHEAD: u32 = 2 * TICK_HZ;
 const MAX_CLIENTS: usize = 64;
 const STATE_SYNC_INTERVAL: Duration = Duration::from_millis(500);
 const PING_BROADCAST_INTERVAL: Duration = Duration::from_secs(1);
+/// `S2C::Ping` interval (lobby RTT measurement over TCP).
+const PING_INTERVAL: Duration = Duration::from_secs(1);
+/// A UDP frame-ack RTT measured within this long takes precedence over TCP pings.
+const UDP_PING_FRESH: Duration = Duration::from_secs(3);
 /// After a match ends, keep re-sending the tail frames to clients that miss them.
 const LINGER: Duration = Duration::from_secs(1);
 const CHAT_BURST: f64 = 5.0;
@@ -106,6 +110,8 @@ struct Client {
     late_inputs: u64,
     rtt_min: Option<Duration>,
     rtt_window: Instant,
+    /// When `ping_ms` was last set from UDP frame acks (in-match measurement).
+    udp_ping_at: Option<Instant>,
 }
 
 impl Client {
@@ -198,6 +204,9 @@ struct Game {
     lobby_dirty: bool,
     ping_dirty: bool,
     last_lobby_broadcast: Instant,
+    /// Time base of `S2C::Ping` timestamps.
+    epoch: Instant,
+    next_ping: Instant,
 }
 
 pub fn run(init: GameInit) {
@@ -241,6 +250,8 @@ pub fn run(init: GameInit) {
         lobby_dirty: true,
         ping_dirty: false,
         last_lobby_broadcast: Instant::now(),
+        epoch: Instant::now(),
+        next_ping: Instant::now(),
         settings,
         config,
     };
@@ -461,6 +472,11 @@ impl Game {
             .collect();
         for id in due {
             self.send_state_sync(id);
+        }
+        if now >= self.next_ping {
+            self.next_ping = now + PING_INTERVAL;
+            let server_time_us = now.saturating_duration_since(self.epoch).as_micros() as u64;
+            self.broadcast(&S2C::Ping { server_time_us });
         }
         if self.ping_dirty
             && now.duration_since(self.last_lobby_broadcast) >= PING_BROADCAST_INTERVAL
@@ -824,6 +840,7 @@ impl Game {
             late_inputs: 0,
             rtt_min: None,
             rtt_window: Instant::now(),
+            udp_ping_at: None,
         };
         self.conn_to_client.insert(conn_id, id);
         self.token_to_client.insert(udp_token, id);
@@ -888,7 +905,8 @@ impl Game {
         c.udp_token = new_token;
         c.udp_addr = None;
         c.admin |= admin;
-        c.disconnected_at = None;
+        let was_disconnected = c.disconnected_at.take().is_some();
+        let slots: Vec<PlayerId> = c.slots.iter().map(|s| s.1).collect();
         c.inputs.clear();
         self.conn_to_client.insert(conn.id, id);
         c.conn = Some(conn);
@@ -898,6 +916,9 @@ impl Game {
         }
         self.fix_host();
         log::info!("client {id} reconnected");
+        if was_disconnected {
+            self.set_connected(&slots, true);
+        }
         self.welcome(id);
         self.lobby_dirty = true;
         if self.m.is_some() {
@@ -920,6 +941,8 @@ impl Game {
             c.disconnected_at = Some(Instant::now());
             c.inputs.clear();
             c.udp_addr = None;
+            let slots: Vec<PlayerId> = c.slots.iter().map(|s| s.1).collect();
+            self.set_connected(&slots, false);
             self.lobby_dirty = true;
             self.fix_host();
         } else {
@@ -962,6 +985,7 @@ impl Game {
             C2S::Hello { .. } => self.notice(id, "already connected"),
             C2S::Ping { client_time_us } => self.send_to(id, &S2C::Pong { client_time_us }),
             C2S::Leave => self.remove_client(id, "left"),
+            C2S::Pong { server_time_us } => self.on_pong(id, server_time_us),
             C2S::Chat(text) => self.on_chat(id, &text),
             C2S::SetReady(r) => {
                 if let Some(c) = self.clients.get_mut(&id)
@@ -1046,6 +1070,33 @@ impl Game {
                     self.send_state_sync(id);
                 }
             }
+        }
+    }
+
+    /// TCP round trip from our `S2C::Ping`. Used for `ping_ms` unless a fresh UDP
+    /// measurement (frame acks, during a match) exists.
+    fn on_pong(&mut self, id: ClientId, server_time_us: u64) {
+        let now = Instant::now();
+        let now_us = now.saturating_duration_since(self.epoch).as_micros() as u64;
+        // Untrusted echo: ignore values from the future or older than 10 s.
+        let Some(rtt_us) = now_us.checked_sub(server_time_us) else {
+            return;
+        };
+        if rtt_us > 10_000_000 {
+            return;
+        }
+        let Some(c) = self.clients.get_mut(&id) else {
+            return;
+        };
+        if c.udp_ping_at
+            .is_some_and(|t| now.duration_since(t) < UDP_PING_FRESH)
+        {
+            return;
+        }
+        let ms = (rtt_us / 1000).min(u16::MAX as u64) as u16;
+        if ms != c.ping_ms {
+            c.ping_ms = ms;
+            self.ping_dirty = true;
         }
     }
 
@@ -1410,6 +1461,15 @@ impl Game {
         self.next_tick_at = Instant::now() + TICK;
         self.lobby_dirty = true;
         Ok(())
+    }
+
+    /// Queue `Command::SetConnected` for slots of a client whose TCP dropped or resumed.
+    fn set_connected(&mut self, slots: &[PlayerId], connected: bool) {
+        let Some(m) = &mut self.m else { return };
+        for &slot in slots {
+            m.pending_commands
+                .push(Command::SetConnected { slot, connected });
+        }
     }
 
     /// Release a slot mid-match: `Command::Leave` and forget the owner.
@@ -1807,6 +1867,7 @@ impl Game {
                 if now.duration_since(c.rtt_window) >= PING_BROADCAST_INTERVAL {
                     c.rtt_window = now;
                     if let Some(rtt) = c.rtt_min.take() {
+                        c.udp_ping_at = Some(now);
                         let ms = rtt.as_millis().min(u16::MAX as u128) as u16;
                         if ms != c.ping_ms {
                             c.ping_ms = ms;

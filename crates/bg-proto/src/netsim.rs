@@ -5,8 +5,9 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NetConditions {
@@ -97,7 +98,14 @@ impl ImpairedSender {
                 .expect("spawn netsim");
             Some(shared)
         };
-        let seed = Instant::now().elapsed().as_nanos() as u64 ^ 0x9e37_79b9_7f4a_7c15;
+        // Distinct per instance (`Instant::now().elapsed()` would be ~0 for all of them,
+        // giving every sender in a process the same loss/jitter sequence).
+        static INSTANCES: AtomicU64 = AtomicU64::new(0);
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        let n = INSTANCES.fetch_add(1, AtomicOrdering::Relaxed);
+        let seed = wall ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x2545_f491_4f6c_dd1d;
         ImpairedSender {
             socket,
             cond,

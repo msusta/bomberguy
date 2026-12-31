@@ -577,3 +577,64 @@ fn start_needs_two_players() {
         .is_some()
     );
 }
+
+/// The server pings every client over TCP; the echoed round trip becomes `ping_ms` in
+/// the lobby (no match running, so no UDP measurement exists).
+#[test]
+fn lobby_ping_measured_with_server_pings() {
+    let server = start(test_config());
+    let mut a = TestClient::connect(server.game_addr, "alice");
+    let mut b = TestClient::connect(server.game_addr, "bob");
+    let id = a.client_id;
+    let mut pongs = 0;
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    let mut seen_ping = None;
+    while std::time::Instant::now() < end && seen_ping.is_none() {
+        if let Some(S2C::Ping { server_time_us }) = a.wait_for(Duration::from_millis(1500), |m| {
+            matches!(m, S2C::Ping { .. })
+        }) {
+            std::thread::sleep(Duration::from_millis(40));
+            a.send(&C2S::Pong { server_time_us });
+            pongs += 1;
+        }
+        // Lobby updates for ping changes are rate-limited to one per second.
+        while let Some(m) = b.recv(Duration::from_millis(10)) {
+            if let S2C::Lobby(l) = m
+                && let Some(c) = l.clients.iter().find(|c| c.id == id)
+                && c.ping_ms >= 40
+            {
+                seen_ping = Some(c.ping_ms);
+            }
+        }
+    }
+    let ms = seen_ping.unwrap_or_else(|| panic!("no lobby ping after {pongs} pongs"));
+    assert!(ms < 1000, "ping {ms}");
+    // Garbage echoes (from the future) are ignored, not panicking or poisoning the value.
+    a.send(&C2S::Pong {
+        server_time_us: u64::MAX,
+    });
+    a.send(&C2S::SetReady(true));
+    let l = lobby(&mut b, |l| l.clients.iter().any(|c| c.id == id && c.ready)).unwrap();
+    let c = l.clients.iter().find(|c| c.id == id).unwrap();
+    assert!(c.ping_ms >= 40 && c.ping_ms < 1000, "{}", c.ping_ms);
+}
+
+#[test]
+fn lan_addrs_follow_bind_address() {
+    let lo = start(test_config());
+    assert!(
+        lo.lan_addrs().is_empty(),
+        "loopback-bound server is not reachable"
+    );
+    let any = start(bg_server::ServerConfig {
+        bind: Ipv4Addr::UNSPECIFIED.into(),
+        ..test_config()
+    });
+    let addrs = any.lan_addrs();
+    let expect: Vec<_> = bg_proto::lan::lan_ipv4()
+        .into_iter()
+        .map(|a| std::net::SocketAddr::new(a.ip.into(), any.game_addr.port()))
+        .collect();
+    assert_eq!(addrs, expect);
+    assert!(addrs.iter().all(|a| !a.ip().is_loopback()));
+}

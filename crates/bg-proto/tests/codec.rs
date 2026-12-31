@@ -29,6 +29,9 @@ fn tcp_roundtrip() {
         },
         C2S::UpdateSettings(LobbySettings::default()),
         C2S::Chat("hi".into()),
+        C2S::Pong {
+            server_time_us: u64::MAX - 1,
+        },
     ];
     let mut buf = Vec::new();
     for m in &msgs {
@@ -39,6 +42,49 @@ fn tcp_roundtrip() {
         let got: C2S = read_frame(&mut r).unwrap();
         assert_eq!(&got, m);
     }
+    let down = vec![
+        S2C::Ping {
+            server_time_us: 123_456_789,
+        },
+        S2C::Pong { client_time_us: 7 },
+        S2C::Notice("n".into()),
+    ];
+    let mut buf = Vec::new();
+    for m in &down {
+        write_frame(&mut buf, m).unwrap();
+    }
+    let mut r = &buf[..];
+    for m in &down {
+        let got: S2C = read_frame(&mut r).unwrap();
+        assert_eq!(&got, m);
+    }
+}
+
+#[test]
+fn set_connected_command_roundtrips_in_frames() {
+    let f = Frame {
+        tick: 9,
+        inputs: vec![Input::NONE; 4],
+        commands: vec![
+            Command::SetConnected {
+                slot: 2,
+                connected: false,
+            },
+            Command::SetConnected {
+                slot: 2,
+                connected: true,
+            },
+        ],
+        checksum: 1,
+    };
+    let pkt = UdpS2C::Frames {
+        server_tick: 9,
+        input_ack: 0,
+        lead: 0,
+        frames: vec![f],
+    };
+    let b = encode_udp(&pkt).unwrap();
+    assert_eq!(decode_udp::<UdpS2C>(&b).unwrap(), pkt);
 }
 
 #[test]
