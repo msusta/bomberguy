@@ -378,6 +378,53 @@ fn cannot_walk_back_onto_bomb() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn bomb_is_placed_before_movement() {
+    for (dir, start, next) in [
+        (R, (c(3) + SUB / 2 - 10, c(1)), (4, 1)),
+        (L, (c(3) - SUB / 2 + 10, c(1)), (2, 1)),
+        (D, (c(1), c(3) + SUB / 2 - 10), (1, 4)),
+    ] {
+        let mut w = world(2);
+        let p = plm(&mut w, 0);
+        (p.x, p.y) = start;
+        let ev = tick(&mut w, &[(0, dir | B)]);
+        assert!(
+            ev.iter()
+                .any(|e| matches!(e, Event::BombPlaced { owner: 0, .. }))
+        );
+        assert_eq!(
+            w.bombs[0].tile(),
+            (to_tile(start.0), to_tile(start.1)),
+            "bomb on the start tile"
+        );
+        assert_eq!(pl(&w, 0).tile(), next, "player still moved this tick");
+        assert!(pl(&w, 0).moving);
+        // Walking on away from the fresh bomb works.
+        run(&mut w, &[(0, dir)], 10);
+        assert_ne!(pl(&w, 0).tile(), (to_tile(start.0), to_tile(start.1)));
+    }
+}
+
+#[test]
+fn punch_uses_pressed_direction_same_tick() {
+    let mut w = world(2);
+    plm(&mut w, 0).can_punch = true;
+    put(&mut w, 0, 3, 1);
+    plm(&mut w, 0).facing = Dir::Down;
+    let t = w.tick + 500;
+    add_bomb(&mut w, 1, 4, 1, 1, t);
+    let ev = tick(&mut w, &[(0, R | A)]);
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        Event::BombPunched {
+            by: 0,
+            dir: Dir::Right,
+            ..
+        }
+    )));
+}
+
+#[test]
 fn placement_limits() {
     let mut w = world(2);
     let ev = tick(&mut w, &[(0, B)]);

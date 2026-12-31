@@ -194,8 +194,13 @@ pub(super) fn update_players(w: &mut World, inputs: &[Input], ev: &mut Vec<Event
             p.bomb_hold_ticks = 0;
             continue;
         }
-        movement(w, id, &dirs, ev);
+        // BOMB/ACTION act on the position at the start of the tick (before movement),
+        // facing the newest held direction, so a bomb never lands on the next tile.
+        if let Some(&d) = dirs.first() {
+            p.facing = d;
+        }
         actions(w, id, raw, ev);
+        movement(w, id, &dirs, ev);
         collect_powerup(w, id, ev);
     }
 }
