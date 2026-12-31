@@ -14,6 +14,14 @@ cargo run --release -p bg-server -- --name "LAN 2026" --dist-dir dist
 cargo run --release -p bg-client
 ```
 
+## LAN party setup
+1. Download the release zips for every platform your players use (GitHub Releases,
+   built from a `v*` tag) and put them in `dist/` next to the server.
+2. Run `bomberguy-server --name "LAN 2026" --dist-dir dist` on the server box.
+3. Players open `http://<server>:47802/` to download the matching client.
+   Client and server must come from the same build, or the client is refused with a
+   download link.
+
 Ports: UDP 47800 (discovery), TCP+UDP 47801 (game), TCP 47802 (HTTP).
 
 ## Docs
