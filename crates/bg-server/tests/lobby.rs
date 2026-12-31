@@ -131,8 +131,10 @@ fn handshake_lobby_broadcast_and_names() {
 
 #[test]
 fn server_full() {
-    let mut rules = bg_sim::Rules::default();
-    rules.max_players = 2;
+    let rules = bg_sim::Rules {
+        max_players: 2,
+        ..Default::default()
+    };
     let server = start(bg_server::ServerConfig {
         rules,
         ..test_config()

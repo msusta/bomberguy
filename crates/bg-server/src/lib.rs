@@ -206,14 +206,28 @@ pub fn start(config: ServerConfig) -> anyhow::Result<ServerHandle> {
     let (ctrl_tx, ctrl_rx) = crossbeam_channel::unbounded();
     let (udp_tx, udp_rx) = crossbeam_channel::bounded(4096);
 
-    let mut threads = Vec::new();
-    threads.push(net::spawn_acceptor(tcp, ctrl_tx, stop.clone())?);
-    threads.push(net::spawn_udp_receiver(udp.clone(), udp_tx, stop.clone())?);
+    // Threads are collected in the handle so an early error shuts down what already runs.
+    let mut handle = ServerHandle {
+        game_addr,
+        http_addr,
+        discovery_addr,
+        stop: stop.clone(),
+        game: None,
+        threads: Vec::new(),
+    };
+    handle
+        .threads
+        .push(net::spawn_acceptor(tcp, ctrl_tx, stop.clone())?);
+    handle
+        .threads
+        .push(net::spawn_udp_receiver(udp.clone(), udp_tx, stop.clone())?);
     if let Some(s) = discovery {
-        threads.push(discovery::spawn(s, published.clone(), stop.clone())?);
+        handle
+            .threads
+            .push(discovery::spawn(s, published.clone(), stop.clone())?);
     }
     if let Some(h) = http {
-        threads.push(http::spawn(
+        handle.threads.push(http::spawn(
             h,
             config.dist_dir.clone(),
             published.clone(),
@@ -231,21 +245,16 @@ pub fn start(config: ServerConfig) -> anyhow::Result<ServerHandle> {
         published,
         stop: stop.clone(),
     };
-    let game = std::thread::Builder::new()
-        .name("bg-game".into())
-        .spawn(move || game::run(game_ctx))?;
+    handle.game = Some(
+        std::thread::Builder::new()
+            .name("bg-game".into())
+            .spawn(move || game::run(game_ctx))?,
+    );
 
     log::info!(
         "server listening on {game_addr} (http {:?}, discovery {:?})",
         http_addr,
         discovery_addr
     );
-    Ok(ServerHandle {
-        game_addr,
-        http_addr,
-        discovery_addr,
-        stop,
-        game: Some(game),
-        threads,
-    })
+    Ok(handle)
 }

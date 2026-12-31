@@ -89,6 +89,7 @@ impl TestClient {
     }
 
     /// Ok(client) on Welcome, Err(first message) otherwise.
+    #[allow(clippy::result_large_err)]
     pub fn try_connect_with(
         server: SocketAddr,
         hello: C2S,

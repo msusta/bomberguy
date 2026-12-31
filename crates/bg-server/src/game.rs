@@ -1208,16 +1208,16 @@ impl Game {
         let by_setting = self.settings.auto_start && all_ready && enough;
         let n = self.config.autostart_players as usize;
         let by_config = n > 0 && ready_players >= n && enough;
-        if by_setting || by_config {
-            if let Err(e) = self.start_match() {
-                log::warn!("autostart failed: {e}");
-                // Avoid retrying every loop: unready everyone and tell them.
-                for c in self.clients.values_mut() {
-                    c.ready = false;
-                }
-                self.broadcast(&S2C::Notice(format!("cannot start: {e}")));
-                self.lobby_dirty = true;
+        if (by_setting || by_config)
+            && let Err(e) = self.start_match()
+        {
+            log::warn!("autostart failed: {e}");
+            // Avoid retrying every loop: unready everyone and tell them.
+            for c in self.clients.values_mut() {
+                c.ready = false;
             }
+            self.broadcast(&S2C::Notice(format!("cannot start: {e}")));
+            self.lobby_dirty = true;
         }
     }
 

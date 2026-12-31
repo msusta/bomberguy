@@ -486,3 +486,38 @@ fn netsim_loss_and_jitter() {
     // redundancy nothing should be missing.
     assert_eq!(wrong, 0, "{wrong} of 120 inputs missing");
 }
+
+/// Manual timing check: `cargo test -p bg-server --test game tick_jitter -- --ignored --nocapture`.
+/// Measures arrival spacing of frame packets on loopback (includes client-side noise).
+#[test]
+#[ignore = "timing measurement; noisy on loaded machines"]
+fn tick_jitter() {
+    let (_server, a, _b, _config, _, _) = two_player_match(test_config());
+    let mut col = Collector::default();
+    let mut arrivals = Vec::new();
+    let mut last_tick = 0;
+    assert!(col.pump(&a, Duration::from_secs(10), |c| {
+        if c.server_tick > last_tick {
+            last_tick = c.server_tick;
+            arrivals.push((c.server_tick, std::time::Instant::now()));
+        }
+        c.server_tick >= 600
+    }));
+    let (t0, i0) = arrivals[10];
+    let mut max_dev = 0f64;
+    let mut sum_sq = 0f64;
+    let mut n = 0;
+    for &(t, at) in &arrivals[10..] {
+        let ideal = (t - t0) as f64 * 1000.0 / 60.0;
+        let actual = at.duration_since(i0).as_secs_f64() * 1000.0;
+        let dev = actual - ideal;
+        max_dev = max_dev.max(dev.abs());
+        sum_sq += dev * dev;
+        n += 1;
+    }
+    println!(
+        "ticks {n}: rms deviation {:.3} ms, max {:.3} ms",
+        (sum_sq / n as f64).sqrt(),
+        max_dev
+    );
+}
