@@ -15,6 +15,11 @@ pub struct Rules {
     pub sudden_death: bool,
     /// Ticks between falling blocks in sudden death.
     pub sudden_death_interval: u32,
+    /// The spiral stops when only this many non-hard tiles are left inside the outer
+    /// wall (the central end of the spiral stays free).
+    pub sudden_death_keep_tiles: u16,
+    /// The round ends as a draw this many ticks after sudden death started (0 = no cap).
+    pub sudden_death_max_ticks: u32,
     pub round_over_ticks: u32,
     pub friendly_fire: bool,
 
@@ -71,6 +76,11 @@ pub struct Rules {
     pub ghost_bomb_cooldown: u16,
     pub ghost_speed: i32,
     pub ghost_bomb_power: u8,
+    /// A ghost bomb landing on a living player stuns them (it bounces either way).
+    pub ghost_bomb_stuns: bool,
+    /// Max ghost bombs (flying or on the ground) on the field at once, over all ghosts.
+    /// Each ghost also has at most one at a time. 0 = ghosts cannot throw.
+    pub max_ghost_bombs: u8,
     /// Flame immunity after a ghost revives.
     pub revive_invulnerable_ticks: u32,
 }
@@ -119,6 +129,8 @@ impl Default for Rules {
             round_time_ticks: 150 * 60,
             sudden_death: true,
             sudden_death_interval: 12,
+            sudden_death_keep_tiles: 9,
+            sudden_death_max_ticks: 150 * 60,
             round_over_ticks: 240,
             friendly_fire: true,
 
@@ -168,6 +180,8 @@ impl Default for Rules {
             ghost_bomb_cooldown: 240,
             ghost_speed: 96,
             ghost_bomb_power: 2,
+            ghost_bomb_stuns: false,
+            max_ghost_bombs: 2,
             revive_invulnerable_ticks: 90,
         }
     }

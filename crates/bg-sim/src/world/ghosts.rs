@@ -13,6 +13,10 @@ const CW: [Dir; 4] = [Dir::Right, Dir::Down, Dir::Left, Dir::Up];
 /// Inward direction of each side.
 const INWARD: [Dir; 4] = [Dir::Down, Dir::Left, Dir::Up, Dir::Right];
 
+pub(crate) fn border_side_lengths(g: &Grid) -> [i32; 4] {
+    side_lens(g)
+}
+
 fn side_lens(g: &Grid) -> [i32; 4] {
     let wl = (g.width as i32 - 1) * SUB;
     let hl = (g.height as i32 - 1) * SUB;
@@ -21,6 +25,10 @@ fn side_lens(g: &Grid) -> [i32; 4] {
 
 pub(crate) fn border_length(g: &Grid) -> i32 {
     side_lens(g).iter().sum()
+}
+
+pub(crate) fn border_side(g: &Grid, pos: i32) -> (usize, i32) {
+    side_of(g, pos)
 }
 
 /// `(side, offset within side)` for a border position.
@@ -95,6 +103,29 @@ fn ring_step(g: &Grid, pos: i32, d: Dir, speed: i32) -> Option<i32> {
     None
 }
 
+/// Ghost `id` would throw if it pressed BOMB now: cooldown is over, it has no ghost
+/// bomb of its own on the field, and fewer than `max_ghost_bombs` are active overall.
+pub(crate) fn ghost_can_throw(w: &World, id: PlayerId) -> bool {
+    let Some(p) = w.player(id) else {
+        return false;
+    };
+    let LifeState::Ghost { cooldown, .. } = p.life else {
+        return false;
+    };
+    cooldown == 0 && ghost_bomb_slot_free(w, id)
+}
+
+fn ghost_bomb_slot_free(w: &World, id: PlayerId) -> bool {
+    let mut total = 0usize;
+    for b in w.bombs.iter().filter(|b| b.from_ghost) {
+        if b.owner == id {
+            return false;
+        }
+        total += 1;
+    }
+    total < w.config.rules.max_ghost_bombs as usize
+}
+
 pub(super) fn update_ghosts(w: &mut World, inputs: &[Input], ev: &mut Vec<Event>) {
     let r = &w.config.rules;
     let (speed, cooldown_max, power, fuse, flight) = (
@@ -136,7 +167,7 @@ pub(super) fn update_ghosts(w: &mut World, inputs: &[Input], ev: &mut Vec<Event>
         p.y = gy;
         let pressed = raw.has(Input::BOMB) && !prev.has(Input::BOMB);
         let pid = p.id;
-        if pressed && cooldown == 0 {
+        if pressed && cooldown == 0 && ghost_bomb_slot_free(w, pid) {
             cooldown = cooldown_max;
             let (side, _) = side_of(&w.grid, pos);
             let (gw, gh) = (w.grid.width as i32, w.grid.height as i32);

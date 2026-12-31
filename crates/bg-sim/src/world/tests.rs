@@ -1587,6 +1587,109 @@ fn ghost_kill_revives_ghost() {
     assert_eq!(w.phase, Phase::Playing);
 }
 
+fn ghost_throw(w: &mut World, id: usize) -> bool {
+    let ev = tick(w, &[]);
+    let _ = ev;
+    let ev = tick(w, &[(id, B)]);
+    ev.iter()
+        .any(|e| matches!(e, Event::BombThrown { by, .. } if *by as usize == id))
+}
+
+fn make_ghost(w: &mut World, id: usize, border_pos: i32) {
+    let (x, y) = w.ghost_position(border_pos);
+    let p = plm(w, id);
+    p.life = LifeState::Ghost {
+        border_pos,
+        cooldown: 0,
+    };
+    (p.x, p.y) = (x, y);
+}
+
+#[test]
+fn ghost_bomb_does_not_stun_by_default() {
+    for stuns in [false, true] {
+        let mut rules = ghost_rules();
+        rules.ghost_bomb_stuns = stuns;
+        let mut w = world_with(3, rules);
+        make_ghost(&mut w, 2, 5 * SUB);
+        put(&mut w, 1, 5, 2);
+        let t = w.tick;
+        let bi = w.bombs.len();
+        w.bombs.push(Bomb {
+            id: 99,
+            owner: 2,
+            kind: BombKind::Normal,
+            power: 1,
+            x: c(5),
+            y: c(1),
+            explode_at: t + 500,
+            motion: BombMotion::Still,
+            passable_for: vec![],
+            from_ghost: true,
+            kicked_by: None,
+        });
+        bombs::launch(&mut w, bi, (5, 1), Dir::Down, 1, 2);
+        let ev = run(&mut w, &[], 3);
+        assert!(
+            ev.iter().any(|e| matches!(e, Event::BombBounced { .. })),
+            "bounces off the player either way"
+        );
+        assert_eq!(
+            ev.contains(&Event::PlayerStunned { player: 1 }),
+            stuns,
+            "stuns={stuns}"
+        );
+        assert_eq!(pl(&w, 1).stunned_until > w.tick, stuns);
+    }
+}
+
+#[test]
+fn one_ghost_bomb_per_ghost() {
+    let mut rules = ghost_rules();
+    rules.ghost_bomb_cooldown = 1;
+    let mut w = world_with(3, rules);
+    make_ghost(&mut w, 2, 5 * SUB);
+    assert!(w.ghost_can_throw(2));
+    assert!(ghost_throw(&mut w, 2));
+    assert!(!w.ghost_can_throw(2));
+    assert!(!ghost_throw(&mut w, 2), "own bomb still on the field");
+    // Once it has exploded, the ghost may throw again.
+    let fuse = w.config.rules.bomb_fuse_ticks as usize;
+    run(&mut w, &[], fuse + 30);
+    assert!(w.bombs.is_empty());
+    assert!(w.ghost_can_throw(2));
+    assert!(ghost_throw(&mut w, 2));
+}
+
+#[test]
+fn global_ghost_bomb_limit() {
+    let mut w = world_with(5, ghost_rules());
+    assert_eq!(w.config.rules.max_ghost_bombs, 2);
+    make_ghost(&mut w, 2, 3 * SUB);
+    make_ghost(&mut w, 3, 7 * SUB);
+    make_ghost(&mut w, 4, 11 * SUB);
+    // All press on the same tick: lowest ids win.
+    tick(&mut w, &[]);
+    let ev = tick(&mut w, &[(2, B), (3, B), (4, B)]);
+    let by: Vec<PlayerId> = ev
+        .iter()
+        .filter_map(|e| match e {
+            Event::BombThrown { by, .. } => Some(*by),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(by, vec![2, 3]);
+    assert!(!w.ghost_can_throw(4));
+    assert!(
+        matches!(pl(&w, 4).life, LifeState::Ghost { cooldown: 0, .. }),
+        "a refused throw keeps the cooldown at 0"
+    );
+    let mut w2 = w.clone();
+    w2.config.rules.max_ghost_bombs = 0;
+    w2.bombs.clear();
+    assert!(!w2.ghost_can_throw(4));
+}
+
 // ---------------------------------------------------------------------------
 // Sudden death
 // ---------------------------------------------------------------------------
@@ -1625,18 +1728,110 @@ fn sudden_death_spiral_crushes() {
     assert_eq!(w.grid.tile(2, 1), Tile::Hard);
 }
 
+/// The last `n` non-hard spiral tiles (where the spiral stops), in spiral order.
+fn spiral_tail(w: &World, n: usize) -> Vec<(u8, u8)> {
+    let mut all = Vec::new();
+    let mut s = 0;
+    while let Some((x, y)) = w.grid.sudden_death_tile(s) {
+        if w.grid.tile(x, y) != Tile::Hard {
+            all.push((x, y));
+        }
+        s += 1;
+    }
+    all.split_off(all.len() - n)
+}
+
 #[test]
-fn sudden_death_fills_whole_map() {
+fn sudden_death_keeps_central_area_then_caps_as_draw() {
     let mut rules = test_rules();
     rules.round_time_ticks = 1;
     rules.sudden_death_interval = 1;
+    rules.sudden_death_max_ticks = 300;
     let mut w = world_with(2, rules);
-    run(&mut w, &[], 400);
+    let keep = spiral_tail(&w, 9);
+    put(&mut w, 0, keep[0].0 as i32, keep[0].1 as i32);
+    put(&mut w, 1, keep[8].0 as i32, keep[8].1 as i32);
+    let ev = run(&mut w, &[], 200);
+    let fell = ev
+        .iter()
+        .filter(|e| matches!(e, Event::BlockFell { .. }))
+        .count();
+    let free_inner = (1..12u8)
+        .flat_map(|y| (1..14u8).map(move |x| (x, y)))
+        .filter(|&(x, y)| w.grid.tile(x, y) != Tile::Hard)
+        .collect::<Vec<_>>();
+    assert_eq!(free_inner.len(), 9);
+    assert!(free_inner.iter().all(|t| keep.contains(t)));
+    assert_eq!(fell, 13 * 11 - 6 * 5 - 9);
+    assert!(pl(&w, 0).is_alive() && pl(&w, 1).is_alive());
     assert!(matches!(
         w.phase,
-        Phase::RoundOver { .. } | Phase::Countdown { .. } | Phase::Playing
+        Phase::SuddenDeath {
+            next_drop: u32::MAX,
+            ..
+        }
     ));
-    assert!(w.stats[0].deaths + w.stats[1].deaths >= 1);
+    assert!(w.upcoming_block_drops(u32::MAX - 1).is_empty());
+    // Sudden death started at round_start + 1; the cap ends the round at +300.
+    let cap = w.round_start_tick + 1 + 300;
+    let n = (cap - w.tick - 1) as usize;
+    let ev = run(&mut w, &[], n);
+    assert!(!ev.iter().any(|e| matches!(e, Event::RoundEnded { .. })));
+    let ev = tick(&mut w, &[]);
+    assert_eq!(w.tick, cap);
+    assert!(ev.contains(&Event::RoundEnded {
+        round: 1,
+        outcome: RoundOutcome::Draw
+    }));
+}
+
+#[test]
+fn sudden_death_cap_does_not_override_a_winner_on_the_same_tick() {
+    let mut rules = test_rules();
+    rules.round_time_ticks = 1;
+    rules.sudden_death_interval = 1000;
+    rules.sudden_death_max_ticks = 50;
+    let mut w = world_with(2, rules);
+    put(&mut w, 0, 9, 9);
+    put(&mut w, 1, 5, 5);
+    let t = w.round_start_tick + 1 + 50;
+    add_bomb(&mut w, 0, 5, 6, 1, t);
+    let n = (t - w.tick) as usize;
+    let ev = run(&mut w, &[], n);
+    assert!(ev.contains(&Event::RoundEnded {
+        round: 1,
+        outcome: RoundOutcome::Winner(0)
+    }));
+}
+
+#[test]
+fn upcoming_block_drops_match_the_sim() {
+    let mut rules = test_rules();
+    rules.round_time_ticks = 20;
+    rules.sudden_death_interval = 3;
+    let mut w = world_with(2, rules);
+    let keep = spiral_tail(&w, 9);
+    put(&mut w, 0, keep[0].0 as i32, keep[0].1 as i32);
+    put(&mut w, 1, keep[8].0 as i32, keep[8].1 as i32);
+    let mut predicted = w.upcoming_block_drops(u32::MAX - 1);
+    assert_eq!(predicted.len(), 13 * 11 - 6 * 5 - 9);
+    let mut actual = Vec::new();
+    for _ in 0..500 {
+        if w.tick == 200 {
+            // Re-predicting mid-way gives the same remaining schedule.
+            let rest = w.upcoming_block_drops(u32::MAX - 1);
+            assert_eq!(&predicted[predicted.len() - rest.len()..], &rest[..]);
+        }
+        for e in tick(&mut w, &[]) {
+            if let Event::BlockFell { x, y } = e {
+                actual.push((x, y, w.tick));
+            }
+        }
+    }
+    assert_eq!(actual, predicted);
+    predicted.truncate(3);
+    let first = predicted[0].2;
+    assert_eq!(predicted[1].2, first + 3);
 }
 
 #[test]

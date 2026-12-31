@@ -465,15 +465,19 @@ fn fly(w: &mut World, bi: usize, ev: &mut Vec<Event>) -> bool {
     let (lx, ly) = wrap(w, to_x, to_y);
     let (tx, ty) = (to_tile(lx), to_tile(ly));
     let bid = w.bombs[bi].id;
-    // Stun living players under the landing spot.
+    // Bounce off living players under the landing spot and stun them (ghost bombs
+    // only stun with `ghost_bomb_stuns`).
     let mut hit_player = false;
+    let stuns = !w.bombs[bi].from_ghost || w.config.rules.ghost_bomb_stuns;
     let stun_until = tick.saturating_add(w.config.rules.stun_ticks);
     for p in w.players.iter_mut().flatten() {
         if p.is_alive() && p.tile() == (tx, ty) {
             hit_player = true;
-            p.stunned_until = stun_until;
-            p.moving = false;
-            ev.push(Event::PlayerStunned { player: p.id });
+            if stuns {
+                p.stunned_until = stun_until;
+                p.moving = false;
+                ev.push(Event::PlayerStunned { player: p.id });
+            }
         }
     }
     if hit_player || landing_blocked(w, bi, tx, ty) {

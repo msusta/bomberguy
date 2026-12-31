@@ -5,7 +5,8 @@
 //!    (movement incl. kick, BOMB/ACTION, powerup pickup), 5. ghosts, 6. bomb motion
 //!    (slide, flight, carry), 7. passable cleanup, 8. explosions (chain queue),
 //!    9. sudden-death block, 10. flame deaths + ghost revives, 11. player contact
-//!    (curse spreading, swap), 12. time limit, 13. round end check.
+//!    (curse spreading, swap), 12. time limit, 13. round end check, 14. sudden-death
+//!    time cap (draw).
 
 use crate::*;
 
@@ -17,7 +18,10 @@ mod sudden;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use ghosts::{border_length, ghost_position};
+pub(crate) use ghosts::{
+    border_length, border_side, border_side_lengths, ghost_can_throw, ghost_position,
+};
+pub(crate) use sudden::{spiral_tile, upcoming_drops};
 
 // ---------------------------------------------------------------------------
 // Validation / construction
@@ -230,6 +234,20 @@ fn gameplay(w: &mut World, inputs: &[Input], ev: &mut Vec<Event>) {
     players::contacts(w, ev);
     check_time(w, ev);
     check_round_end(w, ev);
+    check_sudden_death_cap(w, ev);
+}
+
+/// Hard cap: `sudden_death_max_ticks` after sudden death started the round is a draw.
+fn check_sudden_death_cap(w: &mut World, ev: &mut Vec<Event>) {
+    let max = w.config.rules.sudden_death_max_ticks;
+    if max == 0 || !matches!(w.phase, Phase::SuddenDeath { .. }) {
+        return;
+    }
+    if let Some(start) = sudden::start_tick(w)
+        && w.tick >= start.saturating_add(max)
+    {
+        end_round(w, RoundOutcome::Draw, ev);
+    }
 }
 
 fn check_time(w: &mut World, ev: &mut Vec<Event>) {

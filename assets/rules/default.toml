@@ -7,6 +7,8 @@ countdown_ticks = 180
 round_time_ticks = 9000
 sudden_death = true
 sudden_death_interval = 12
+sudden_death_keep_tiles = 9
+sudden_death_max_ticks = 9000
 round_over_ticks = 240
 friendly_fire = true
 # (max_players, width, height): first row whose max_players >= player count.
@@ -43,6 +45,8 @@ ghost_revive_on_kill = true
 ghost_bomb_cooldown = 240
 ghost_speed = 96
 ghost_bomb_power = 2
+ghost_bomb_stuns = false
+max_ghost_bombs = 2
 revive_invulnerable_ticks = 90
 
 [powerups]

@@ -226,6 +226,24 @@ impl Grid {
     pub fn flame_at(&self, x: u8, y: u8) -> bool {
         self.flames[self.idx(x, y)] > 0
     }
+    /// The `step`-th tile (0-based) of the sudden-death spiral: clockwise and inward
+    /// over the inner area `1..width-1 x 1..height-1`, starting at (1, 1) and moving
+    /// right. `None` once the whole inner area is covered. Blocks skip tiles that are
+    /// already hard (pillars) without waiting; see `World::upcoming_block_drops`.
+    pub fn sudden_death_tile(&self, step: u32) -> Option<(u8, u8)> {
+        world::spiral_tile(self.width, self.height, step)
+    }
+    /// Lengths in sub-units of the four sides of the ghost border ring, in ring order:
+    /// top (moving right), right (down), bottom (left), left (up).
+    pub fn border_side_lengths(&self) -> [i32; 4] {
+        world::border_side_lengths(self)
+    }
+    /// `(side, offset)` of a ghost `border_pos` on the ring: side 0..4 as in
+    /// `border_side_lengths`, offset in sub-units from that side's starting corner.
+    /// Positions wrap around the ring.
+    pub fn border_side(&self, border_pos: i32) -> (usize, i32) {
+        world::border_side(self, border_pos)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -630,6 +648,19 @@ impl World {
     /// Sub-unit position on the outer ring for a ghost's `border_pos`.
     pub fn ghost_position(&self, border_pos: i32) -> (i32, i32) {
         world::ghost_position(&self.grid, border_pos)
+    }
+
+    /// Blocks predicted to fall in sudden death at ticks `<= until`, as `(x, y, tick)`
+    /// in falling order. During `Playing` this includes the drops after the scheduled
+    /// sudden-death start. Honors `Rules::sudden_death_keep_tiles` (the spiral stops).
+    pub fn upcoming_block_drops(&self, until: u32) -> Vec<(u8, u8, u32)> {
+        world::upcoming_drops(self, until)
+    }
+
+    /// True if ghost `id` would throw a bomb if it pressed BOMB this tick (cooldown
+    /// over, no own ghost bomb on the field, `Rules::max_ghost_bombs` not reached).
+    pub fn ghost_can_throw(&self, id: PlayerId) -> bool {
+        world::ghost_can_throw(self, id)
     }
 
     /// Text dump of the grid for tests/debugging. Legend: `#` hard, `+` soft, `.` floor,
