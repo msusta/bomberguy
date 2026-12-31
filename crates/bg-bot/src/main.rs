@@ -57,6 +57,10 @@ struct Args {
     /// rounds give more rounds per soak). 0 keeps the server's rules.
     #[arg(long, default_value_t = 0)]
     round_secs: u32,
+    /// With --start-match: rounds needed to win a match (0 keeps the server's
+    /// rules). 1 restarts matches often.
+    #[arg(long, default_value_t = 0)]
+    rounds_to_win: u8,
     /// Seconds between reports.
     #[arg(long, default_value_t = 10)]
     report_secs: u64,
@@ -473,11 +477,17 @@ fn host_duties(args: &Args, bc: &mut BotClient, shared: &Shared, now: Instant, s
     if shared.pending_clients() && now.duration_since(start) < Duration::from_secs(15) {
         return;
     }
-    if args.round_secs > 0 && !shared.settings_sent.swap(true, Ordering::Relaxed) {
+    let tweak = args.round_secs > 0 || args.rounds_to_win > 0;
+    if tweak && !shared.settings_sent.swap(true, Ordering::Relaxed) {
         let mut s = lobby.settings.clone();
-        s.rules.round_time_ticks = args.round_secs * bg_sim::TICK_HZ;
-        s.rules.countdown_ticks = 60;
-        s.rules.round_over_ticks = 90;
+        if args.round_secs > 0 {
+            s.rules.round_time_ticks = args.round_secs * bg_sim::TICK_HZ;
+            s.rules.countdown_ticks = 60;
+            s.rules.round_over_ticks = 90;
+        }
+        if args.rounds_to_win > 0 {
+            s.rules.rounds_to_win = args.rounds_to_win;
+        }
         bc.client.send(C2S::UpdateSettings(s));
         return;
     }
