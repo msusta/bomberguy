@@ -129,6 +129,12 @@ struct Counters {
     desync_events: u32,
     slow_polls: u32,
     max_poll_ms: u32,
+    /// Prediction depth sampled after every in-match poll.
+    pred_sum: u64,
+    pred_n: u64,
+    pred_max: u32,
+    /// Largest `confirmed_behind_ticks` seen.
+    behind_max: u32,
 }
 
 /// What a worker publishes about one client for the reports.
@@ -325,6 +331,14 @@ fn worker(
             let events = bc.client.poll(Instant::now());
             let polled = t0.elapsed();
             handle_events(bc, events, &shared);
+            if bc.client.in_match() && !bc.client.my_slots().is_empty() {
+                let s = bc.client.stats();
+                let c = &mut bc.counters;
+                c.pred_sum += s.prediction_ticks as u64;
+                c.pred_n += 1;
+                c.pred_max = c.pred_max.max(s.prediction_ticks);
+                c.behind_max = c.behind_max.max(s.confirmed_behind_ticks);
+            }
             drive_bots(bc, &mut decide_us);
             let ms = polled.as_millis().min(u32::MAX as u128) as u32;
             bc.counters.max_poll_ms = bc.counters.max_poll_ms.max(ms);
@@ -354,12 +368,11 @@ fn worker(
             std::thread::sleep(poll - spent);
         }
     }
+    // `disconnect` waits (bounded) until `Leave` is written and the socket is shut, so
+    // the server frees the slots instead of holding them for a reconnect.
     for bc in &mut clients {
         bc.client.disconnect();
     }
-    // Give the I/O threads time to send `Leave` before the process exits, so the
-    // server frees the slots instead of holding them for a reconnect.
-    std::thread::sleep(Duration::from_millis(500));
     publish(&clients, &shared, &mut decide_us);
 }
 
@@ -551,7 +564,8 @@ fn report(snaps: &[Snapshot], shared: &Shared, l: &mut LeadStats, elapsed: Durat
     log::info!(
         "{}[{:>5.0}s] clients {connected}/{} (in match {in_match}) | matches {} started {} ended \
          | rounds {} | desyncs {} resyncs {} | lead mean {:.2} max {:.2} (max err {:.2}) | \
-         prediction mean {:.1} max {} | late inputs {} | disconnects {} rejects {} \
+         prediction mean {:.1} max {} (per poll: mean {:.2} max {}) | confirmed behind max {} \
+         | dropped packets {} | late inputs {} | disconnects {} rejects {} \
          reconnects {} | rtt {:.1} ms | slow polls {} (max {} ms) | decide p50/p99/max \
          {}/{}/{} us",
         if last { "FINAL " } else { "" },
@@ -567,6 +581,17 @@ fn report(snaps: &[Snapshot], shared: &Shared, l: &mut LeadStats, elapsed: Durat
         l.lead_err_max,
         mean(l.pred_sum as f64, l.pred_n),
         l.pred_max,
+        mean(
+            snaps.iter().map(|s| s.counters.pred_sum as f64).sum(),
+            snaps.iter().map(|s| s.counters.pred_n).sum()
+        ),
+        snaps.iter().map(|s| s.counters.pred_max).max().unwrap_or(0),
+        snaps
+            .iter()
+            .map(|s| s.counters.behind_max)
+            .max()
+            .unwrap_or(0),
+        sum(|s| s.stats.dropped_packets),
         sum(|s| s.stats.late_inputs),
         sum(|s| s.counters.disconnects),
         sum(|s| s.counters.rejects),
