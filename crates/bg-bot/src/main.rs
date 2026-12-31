@@ -2,11 +2,13 @@
 //! testing (see docs/ARCHITECTURE.md §9).
 //!
 //! Every client is a `bg_client_core::Client` driven by `bg_bot::Bot`s on its
-//! predicted world. One loop polls all clients every few milliseconds. With
-//! `--start-match` the host client (first to connect, or anyone holding the admin
-//! password) starts a new match whenever the lobby is idle.
+//! predicted world. Clients are spread over `--threads` worker threads; each worker
+//! polls its clients every few milliseconds. With `--start-match` the host client
+//! (first to connect, or anyone holding the admin password) starts a new match
+//! whenever the lobby is idle.
 //!
-//! Exit code: 0 on success, 1 if any desync was detected, 2 on setup errors.
+//! Exit code: 0 on success, 1 if any desync was detected, 2 on errors (including
+//! every client being rejected).
 
 use anyhow::{Context, bail};
 use bg_bot::{Bot, BotDifficulty};
@@ -16,9 +18,11 @@ use bg_proto::{C2S, LobbyPhase, LocalPlayerInfo, RejectReason};
 use bg_sim::Event;
 use clap::Parser;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Clone)]
 #[command(
     name = "bomberguy-bots",
     version,
@@ -59,6 +63,9 @@ struct Args {
     /// Poll interval in milliseconds.
     #[arg(long, default_value_t = 4)]
     poll_ms: u64,
+    /// Worker threads (0 = number of CPUs).
+    #[arg(long, default_value_t = 0)]
+    threads: usize,
     /// Player name prefix.
     #[arg(long, default_value = "bot")]
     name: String,
@@ -80,38 +87,73 @@ fn parse_netsim(s: &str) -> Result<NetConditions, String> {
     NetConditions::parse(s).ok_or_else(|| format!("bad netsim {s:?}, want lat,jitter,loss,dup"))
 }
 
-/// One network client and its bots.
-struct BotClient {
-    client: Client,
-    opts: ConnectOptions,
-    /// Earliest time to retry after a rejection (e.g. server full).
-    retry_at: Option<Instant>,
-    bots: Vec<Bot>,
-    connected: bool,
-    host: bool,
-    last_tick: u32,
-    disconnects: u32,
-    rejects: u32,
-    desync_events: u32,
-    reconnects: u32,
+/// `host:port`, or just `host` for the default game port.
+fn resolve(server: &str) -> anyhow::Result<SocketAddr> {
+    let has_port = server
+        .rsplit_once(':')
+        .is_some_and(|(_, p)| p.parse::<u16>().is_ok())
+        && !server.ends_with(']');
+    let full = if has_port {
+        server.to_string()
+    } else {
+        format!("{server}:{}", bg_proto::GAME_PORT)
+    };
+    full.to_socket_addrs()
+        .with_context(|| format!("resolving {full}"))?
+        .next()
+        .with_context(|| format!("no address for {full}"))
 }
 
-/// Running totals for the report.
-#[derive(Default)]
-struct Totals {
-    matches_started: u32,
-    matches_ended: u32,
-    rounds: u32,
-    lead_sum: f64,
-    lead_samples: u64,
-    lead_max: f32,
-    lead_err_max: f32,
-    pred_sum: u64,
-    pred_samples: u64,
-    pred_max: u32,
-    decide_us: Vec<u32>,
-    settings_sent: bool,
-    last_start_request: Option<Instant>,
+/// One network client and its bots.
+struct BotClient {
+    index: usize,
+    client: Client,
+    opts: ConnectOptions,
+    bots: Vec<Bot>,
+    /// Earliest time to retry after a rejection (e.g. server full).
+    retry_at: Option<Instant>,
+    connected: bool,
+    last_tick: u32,
+    counters: Counters,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Counters {
+    disconnects: u32,
+    rejects: u32,
+    reconnects: u32,
+    desync_events: u32,
+    slow_polls: u32,
+    max_poll_ms: u32,
+}
+
+/// What a worker publishes about one client for the reports.
+#[derive(Clone, Copy, Debug, Default)]
+struct Snapshot {
+    connected: bool,
+    trying: bool,
+    in_match: bool,
+    stats: NetStats,
+    counters: Counters,
+}
+
+/// State shared by workers and the reporting thread.
+struct Shared {
+    snapshots: Mutex<Vec<Snapshot>>,
+    decide_us: Mutex<Vec<u32>>,
+    matches_started: AtomicU32,
+    matches_ended: AtomicU32,
+    rounds: AtomicU32,
+    settings_sent: AtomicBool,
+    last_start: Mutex<Option<Instant>>,
+    stop: AtomicBool,
+}
+
+impl Shared {
+    fn pending_clients(&self) -> bool {
+        let s = self.snapshots.lock().expect("snapshots");
+        s.iter().any(|c| !c.connected && c.trying)
+    }
 }
 
 fn main() {
@@ -129,33 +171,18 @@ fn main() {
     }
 }
 
-/// `host:port`, or just `host` for the default game port.
-fn resolve(server: &str) -> anyhow::Result<SocketAddr> {
-    let with_port;
-    let server = if server
-        .rsplit_once(':')
-        .is_some_and(|(_, p)| p.parse::<u16>().is_ok())
-        && !server.ends_with(']')
-    {
-        server
-    } else {
-        with_port = format!("{server}:{}", bg_proto::GAME_PORT);
-        &with_port
-    };
-    server
-        .to_socket_addrs()
-        .with_context(|| format!("resolving {server}"))?
-        .next()
-        .with_context(|| format!("no address for {server}"))
-}
-
 fn run(args: Args) -> anyhow::Result<u32> {
     let addr = resolve(&args.server)?;
     if args.clients == 0 {
         bail!("--clients must be at least 1");
     }
-    let netsim = args.netsim.unwrap_or_default();
-    let mut clients = Vec::with_capacity(args.clients as usize);
+    let n = args.clients as usize;
+    let threads = match args.threads {
+        0 => std::thread::available_parallelism().map_or(1, |p| p.get()),
+        t => t,
+    }
+    .clamp(1, n);
+    let mut clients = Vec::with_capacity(n);
     for c in 0..args.clients {
         let players = (0..args.locals_per_client)
             .map(|l| LocalPlayerInfo {
@@ -171,7 +198,7 @@ fn run(args: Args) -> anyhow::Result<u32> {
             admin_password: args.admin_password.clone(),
             spectator: false,
             reconnect: None,
-            netsim,
+            netsim: args.netsim.unwrap_or_default(),
             auto_reconnect: true,
         };
         let client = Client::connect(opts.clone()).with_context(|| format!("client {c}"))?;
@@ -185,123 +212,228 @@ fn run(args: Args) -> anyhow::Result<u32> {
             })
             .collect();
         clients.push(BotClient {
+            index: c as usize,
             client,
             opts,
-            retry_at: None,
             bots,
+            retry_at: None,
             connected: false,
-            host: false,
             last_tick: 0,
-            disconnects: 0,
-            rejects: 0,
-            desync_events: 0,
-            reconnects: 0,
+            counters: Counters::default(),
         });
     }
     log::info!(
-        "{} clients x {} bots ({:?}) -> {addr}, netsim {:?}",
-        args.clients,
+        "{n} clients x {} bots ({:?}) on {threads} threads -> {addr}, netsim {:?}",
         args.locals_per_client,
         args.difficulty,
         args.netsim
     );
 
+    let shared = Arc::new(Shared {
+        snapshots: Mutex::new(vec![
+            Snapshot {
+                trying: true,
+                ..Snapshot::default()
+            };
+            n
+        ]),
+        decide_us: Mutex::new(Vec::new()),
+        matches_started: AtomicU32::new(0),
+        matches_ended: AtomicU32::new(0),
+        rounds: AtomicU32::new(0),
+        settings_sent: AtomicBool::new(false),
+        last_start: Mutex::new(None),
+        stop: AtomicBool::new(false),
+    });
     let start = Instant::now();
     let end = start + Duration::from_secs_f64(args.minutes.max(0.0) * 60.0);
+
+    // Deal clients round-robin to workers.
+    let mut groups: Vec<Vec<BotClient>> = (0..threads).map(|_| Vec::new()).collect();
+    for (i, c) in clients.into_iter().enumerate() {
+        groups[i % threads].push(c);
+    }
+    let workers: Vec<_> = groups
+        .into_iter()
+        .enumerate()
+        .map(|(w, group)| {
+            let (args, shared) = (args.clone(), shared.clone());
+            std::thread::Builder::new()
+                .name(format!("bots-{w}"))
+                .spawn(move || worker(args, group, shared, start, end))
+                .expect("spawn worker")
+        })
+        .collect();
+
+    let mut lead = LeadStats::default();
     let report_every = Duration::from_secs(args.report_secs.max(1));
     let mut next_report = start + report_every;
+    let mut all_gone = false;
+    while Instant::now() < end && !all_gone {
+        std::thread::sleep(
+            Duration::from_millis(100).min(end.saturating_duration_since(Instant::now())),
+        );
+        let snaps = shared.snapshots.lock().expect("snapshots").clone();
+        all_gone = start.elapsed() > Duration::from_secs(2) && snaps.iter().all(|s| !s.trying);
+        if Instant::now() >= next_report {
+            next_report += report_every;
+            report(&snaps, &shared, &mut lead, start.elapsed(), false);
+        }
+    }
+    shared.stop.store(true, Ordering::Relaxed);
+    for w in workers {
+        if w.join().is_err() {
+            log::error!("a worker thread panicked");
+        }
+    }
+    let snaps = shared.snapshots.lock().expect("snapshots").clone();
+    report(&snaps, &shared, &mut lead, start.elapsed(), true);
+    if all_gone {
+        bail!("all clients disconnected or were rejected");
+    }
+    Ok(total_desyncs(&snaps))
+}
+
+fn worker(
+    args: Args,
+    mut clients: Vec<BotClient>,
+    shared: Arc<Shared>,
+    start: Instant,
+    end: Instant,
+) {
     let poll = Duration::from_millis(args.poll_ms.max(1));
-    let mut t = Totals::default();
+    let mut decide_us: Vec<u32> = Vec::new();
+    let mut next_publish = Instant::now();
     loop {
         let now = Instant::now();
-        if now >= end {
+        if now >= end || shared.stop.load(Ordering::Relaxed) {
             break;
         }
-        for (i, bc) in clients.iter_mut().enumerate() {
+        for bc in clients.iter_mut() {
             if bc.retry_at.is_some_and(|at| now >= at) {
                 bc.retry_at = None;
                 match Client::connect(bc.opts.clone()) {
                     Ok(c) => bc.client = c,
-                    Err(e) => log::warn!("client {i} reconnect failed: {e:#}"),
+                    Err(e) => log::warn!("client {} reconnect failed: {e:#}", bc.index),
                 }
             }
-            let events = bc.client.poll(now);
-            handle_events(i, bc, events, &mut t);
-            drive_bots(bc, &mut t);
+            let t0 = Instant::now();
+            let events = bc.client.poll(Instant::now());
+            let polled = t0.elapsed();
+            handle_events(bc, events, &shared);
+            drive_bots(bc, &mut decide_us);
+            let ms = polled.as_millis().min(u32::MAX as u128) as u32;
+            bc.counters.max_poll_ms = bc.counters.max_poll_ms.max(ms);
+            if polled > Duration::from_millis(100) {
+                bc.counters.slow_polls += 1;
+                let s = bc.client.stats();
+                log::warn!(
+                    "client {}: poll took {ms} ms (local tick {}, prediction {} ticks, \
+                     lead {:.1}, clock rate {:.3})",
+                    bc.index,
+                    bc.client.local_tick(),
+                    s.prediction_ticks,
+                    s.lead_ticks,
+                    s.clock_rate
+                );
+            }
+            if args.start_match && bc.connected && bc.client.is_host() {
+                host_duties(&args, bc, &shared, now, start);
+            }
         }
-        if args.start_match {
-            host_duties(&args, &mut clients, &mut t, now, start);
-        }
-        if now >= next_report {
-            next_report += report_every;
-            report(&clients, &mut t, start.elapsed(), false);
+        if now >= next_publish {
+            next_publish = now + Duration::from_millis(250);
+            publish(&clients, &shared, &mut decide_us);
         }
         let spent = now.elapsed();
         if spent < poll {
             std::thread::sleep(poll - spent);
         }
     }
-    report(&clients, &mut t, start.elapsed(), true);
-    let desyncs = total_desyncs(&clients);
     for bc in &mut clients {
         bc.client.disconnect();
     }
     // Give the I/O threads time to send `Leave` before the process exits, so the
     // server frees the slots instead of holding them for a reconnect.
     std::thread::sleep(Duration::from_millis(500));
-    Ok(desyncs)
+    publish(&clients, &shared, &mut decide_us);
 }
 
-fn handle_events(i: usize, bc: &mut BotClient, events: Vec<ClientEvent>, t: &mut Totals) {
+fn publish(clients: &[BotClient], shared: &Shared, decide_us: &mut Vec<u32>) {
+    {
+        let mut s = shared.snapshots.lock().expect("snapshots");
+        for bc in clients {
+            s[bc.index] = Snapshot {
+                connected: bc.connected && !bc.client.is_closed(),
+                trying: !bc.client.is_closed() || bc.retry_at.is_some(),
+                in_match: bc.client.in_match(),
+                stats: bc.client.stats(),
+                counters: bc.counters,
+            };
+        }
+    }
+    let mut all = shared.decide_us.lock().expect("decide_us");
+    if all.len() < 4_000_000 {
+        all.append(decide_us);
+    }
+    decide_us.clear();
+}
+
+fn handle_events(bc: &mut BotClient, events: Vec<ClientEvent>, shared: &Shared) {
+    let i = bc.index;
     for ev in events {
         match ev {
             ClientEvent::Connected { is_host, .. } => {
                 if bc.connected {
-                    bc.reconnects += 1;
+                    bc.counters.reconnects += 1;
                 }
                 bc.connected = true;
-                bc.host = is_host;
                 log::debug!("client {i} connected (host: {is_host})");
             }
             ClientEvent::Rejected {
                 reason, message, ..
             } => {
-                bc.rejects += 1;
+                bc.counters.rejects += 1;
                 log::warn!("client {i} rejected: {reason:?} {message}");
-                if reason == RejectReason::ServerFull && bc.rejects < 20 {
+                if reason == RejectReason::ServerFull && bc.counters.rejects < 20 {
                     bc.retry_at = Some(Instant::now() + Duration::from_secs(5));
                 }
             }
             ClientEvent::Desync { tick } => {
-                bc.desync_events += 1;
+                bc.counters.desync_events += 1;
                 log::error!("client {i} desync at tick {tick}");
             }
             ClientEvent::Reconnecting => {
-                bc.disconnects += 1;
+                bc.counters.disconnects += 1;
                 log::warn!("client {i} lost connection, reconnecting");
             }
             ClientEvent::Disconnected { reason } => {
-                bc.disconnects += 1;
+                bc.counters.disconnects += 1;
                 bc.connected = false;
                 log::warn!("client {i} disconnected: {reason}");
             }
             // Count match flow once, from the first client.
-            ClientEvent::MatchStarted if i == 0 => t.matches_started += 1,
-            ClientEvent::MatchEnded(_) if i == 0 => t.matches_ended += 1,
+            ClientEvent::MatchStarted if i == 0 => {
+                shared.matches_started.fetch_add(1, Ordering::Relaxed);
+            }
+            ClientEvent::MatchEnded(_) if i == 0 => {
+                shared.matches_ended.fetch_add(1, Ordering::Relaxed);
+            }
             ClientEvent::Game(GameEvent {
                 event: Event::RoundEnded { .. },
                 predicted: false,
                 ..
-            }) if i == 0 => t.rounds += 1,
+            }) if i == 0 => {
+                shared.rounds.fetch_add(1, Ordering::Relaxed);
+            }
             ClientEvent::Notice(n) => log::debug!("client {i} notice: {n}"),
             _ => {}
         }
     }
-    bc.host = bc.client.is_host();
 }
 
 /// Feed each local bot once per new local tick.
-fn drive_bots(bc: &mut BotClient, t: &mut Totals) {
+fn drive_bots(bc: &mut BotClient, decide_us: &mut Vec<u32>) {
     if !bc.client.in_match() {
         return;
     }
@@ -321,10 +453,7 @@ fn drive_bots(bc: &mut BotClient, t: &mut Totals) {
         };
         let t0 = Instant::now();
         let input = bot.decide(world, slot);
-        let us = t0.elapsed().as_micros().min(u32::MAX as u128) as u32;
-        if t.decide_us.len() < 2_000_000 {
-            t.decide_us.push(us);
-        }
+        decide_us.push(t0.elapsed().as_micros().min(u32::MAX as u128) as u32);
         inputs.push((local, input));
     }
     for (local, input) in inputs {
@@ -332,113 +461,113 @@ fn drive_bots(bc: &mut BotClient, t: &mut Totals) {
     }
 }
 
-fn host_duties(
-    args: &Args,
-    clients: &mut [BotClient],
-    t: &mut Totals,
-    now: Instant,
-    started: Instant,
-) {
-    // Wait (up to 15 s) until every client that is still trying has connected, so
-    // nobody joins mid-match.
-    let pending = clients
-        .iter()
-        .any(|c| !c.connected && (!c.client.is_closed() || c.retry_at.is_some()));
-    if pending && now.duration_since(started) < Duration::from_secs(15) {
-        return;
-    }
-    let Some(host) = clients.iter_mut().find(|c| c.connected && c.host) else {
-        return;
-    };
-    let Some(lobby) = host.client.lobby().cloned() else {
+fn host_duties(args: &Args, bc: &mut BotClient, shared: &Shared, now: Instant, start: Instant) {
+    let Some(lobby) = bc.client.lobby() else {
         return;
     };
     if lobby.phase != LobbyPhase::Lobby {
         return;
     }
-    if args.round_secs > 0 && !t.settings_sent {
+    // Wait (up to 15 s) until every client that is still trying has connected, so
+    // nobody joins mid-match.
+    if shared.pending_clients() && now.duration_since(start) < Duration::from_secs(15) {
+        return;
+    }
+    if args.round_secs > 0 && !shared.settings_sent.swap(true, Ordering::Relaxed) {
         let mut s = lobby.settings.clone();
         s.rules.round_time_ticks = args.round_secs * bg_sim::TICK_HZ;
         s.rules.countdown_ticks = 60;
         s.rules.round_over_ticks = 90;
-        host.client.send(C2S::UpdateSettings(s));
-        t.settings_sent = true;
+        bc.client.send(C2S::UpdateSettings(s));
         return;
     }
-    // Retry at most every 3 s (e.g. while clients are still joining).
-    if t.last_start_request
-        .is_some_and(|at| now.duration_since(at) < Duration::from_secs(3))
-    {
+    // Retry at most every 3 s.
+    let mut last = shared.last_start.lock().expect("last_start");
+    if last.is_some_and(|at| now.duration_since(at) < Duration::from_secs(3)) {
         return;
     }
-    t.last_start_request = Some(now);
-    log::info!("host: starting match");
-    host.client.send(C2S::StartMatch);
+    *last = Some(now);
+    log::info!("host (client {}): starting match", bc.index);
+    bc.client.send(C2S::StartMatch);
 }
 
-fn total_desyncs(clients: &[BotClient]) -> u32 {
-    clients
+fn total_desyncs(snaps: &[Snapshot]) -> u32 {
+    snaps
         .iter()
-        .map(|c| c.client.stats().desyncs.max(c.desync_events))
+        .map(|s| s.stats.desyncs.max(s.counters.desync_events))
         .sum()
 }
 
-fn report(clients: &[BotClient], t: &mut Totals, elapsed: Duration, last: bool) {
-    let stats: Vec<NetStats> = clients.iter().map(|c| c.client.stats()).collect();
-    let connected = clients
-        .iter()
-        .filter(|c| c.connected && !c.client.is_closed())
-        .count();
-    let in_match = clients.iter().filter(|c| c.client.in_match()).count();
-    for (c, s) in clients.iter().zip(&stats) {
-        if c.client.in_match() {
-            t.lead_sum += s.lead_ticks as f64;
-            t.lead_samples += 1;
-            t.lead_max = t.lead_max.max(s.lead_ticks);
-            t.lead_err_max = t
-                .lead_err_max
-                .max((s.lead_ticks - s.target_lead_ticks).abs());
-            t.pred_sum += s.prediction_ticks as u64;
-            t.pred_samples += 1;
-            t.pred_max = t.pred_max.max(s.prediction_ticks);
-        }
+/// Lead / prediction samples taken at each report.
+#[derive(Default)]
+struct LeadStats {
+    lead_sum: f64,
+    lead_n: u64,
+    lead_max: f32,
+    lead_err_max: f32,
+    pred_sum: u64,
+    pred_n: u64,
+    pred_max: u32,
+}
+
+fn report(snaps: &[Snapshot], shared: &Shared, l: &mut LeadStats, elapsed: Duration, last: bool) {
+    for s in snaps.iter().filter(|s| s.in_match) {
+        l.lead_sum += s.stats.lead_ticks as f64;
+        l.lead_n += 1;
+        l.lead_max = l.lead_max.max(s.stats.lead_ticks);
+        l.lead_err_max = l
+            .lead_err_max
+            .max((s.stats.lead_ticks - s.stats.target_lead_ticks).abs());
+        l.pred_sum += s.stats.prediction_ticks as u64;
+        l.pred_n += 1;
+        l.pred_max = l.pred_max.max(s.stats.prediction_ticks);
     }
-    let sum = |f: fn(&NetStats) -> u32| stats.iter().map(f).sum::<u32>();
+    let connected = snaps.iter().filter(|s| s.connected).count();
+    let in_match = snaps.iter().filter(|s| s.in_match).count();
+    let sum = |f: fn(&Snapshot) -> u32| snaps.iter().map(f).sum::<u32>();
     let mean = |s: f64, n: u64| if n == 0 { 0.0 } else { s / n as f64 };
-    let mut us = t.decide_us.clone();
+    let mut us = shared.decide_us.lock().expect("decide_us").clone();
     us.sort_unstable();
     let pct = |q: usize| {
         us.get(us.len().saturating_sub(1) * q / 100)
             .copied()
             .unwrap_or(0)
     };
+    let live: Vec<&Snapshot> = snaps.iter().filter(|s| s.connected).collect();
     let rtt = mean(
-        stats.iter().map(|s| s.rtt_ms as f64).sum(),
-        stats.len() as u64,
+        live.iter().map(|s| s.stats.rtt_ms as f64).sum(),
+        live.len() as u64,
     );
     log::info!(
-        "{}[{:>5.0}s] clients {connected}/{} (in match {in_match}) | matches {} started {} ended | \
-         rounds {} | desyncs {} resyncs {} | lead mean {:.2} max {:.2} (max err {:.2}) | \
-         prediction mean {:.1} max {} | late inputs {} | disconnects {} rejects {} reconnects {} | \
-         rtt {:.1} ms | decide p50/p99/max {}/{}/{} us",
+        "{}[{:>5.0}s] clients {connected}/{} (in match {in_match}) | matches {} started {} ended \
+         | rounds {} | desyncs {} resyncs {} | lead mean {:.2} max {:.2} (max err {:.2}) | \
+         prediction mean {:.1} max {} | late inputs {} | disconnects {} rejects {} \
+         reconnects {} | rtt {:.1} ms | slow polls {} (max {} ms) | decide p50/p99/max \
+         {}/{}/{} us",
         if last { "FINAL " } else { "" },
         elapsed.as_secs_f64(),
-        clients.len(),
-        t.matches_started,
-        t.matches_ended,
-        t.rounds,
-        total_desyncs(clients),
-        sum(|s| s.resyncs),
-        mean(t.lead_sum, t.lead_samples),
-        t.lead_max,
-        t.lead_err_max,
-        mean(t.pred_sum as f64, t.pred_samples),
-        t.pred_max,
-        sum(|s| s.late_inputs),
-        clients.iter().map(|c| c.disconnects).sum::<u32>(),
-        clients.iter().map(|c| c.rejects).sum::<u32>(),
-        clients.iter().map(|c| c.reconnects).sum::<u32>(),
+        snaps.len(),
+        shared.matches_started.load(Ordering::Relaxed),
+        shared.matches_ended.load(Ordering::Relaxed),
+        shared.rounds.load(Ordering::Relaxed),
+        total_desyncs(snaps),
+        sum(|s| s.stats.resyncs),
+        mean(l.lead_sum, l.lead_n),
+        l.lead_max,
+        l.lead_err_max,
+        mean(l.pred_sum as f64, l.pred_n),
+        l.pred_max,
+        sum(|s| s.stats.late_inputs),
+        sum(|s| s.counters.disconnects),
+        sum(|s| s.counters.rejects),
+        sum(|s| s.counters.reconnects),
         rtt,
+        sum(|s| s.counters.slow_polls),
+        snaps
+            .iter()
+            .map(|s| s.counters.max_poll_ms)
+            .max()
+            .unwrap_or(0),
         pct(50),
         pct(99),
         us.last().copied().unwrap_or(0),
@@ -475,5 +604,31 @@ mod tests {
         assert!(Args::try_parse_from(["x", "--difficulty", "insane"]).is_err());
         assert!(Args::try_parse_from(["x", "--netsim", "1,2"]).is_err());
         assert!(Args::try_parse_from(["x", "--locals-per-client", "5"]).is_err());
+    }
+
+    /// Against a closed port every client fails; the run ends early with an error.
+    #[test]
+    fn gives_up_when_nothing_connects() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let a = Args::try_parse_from([
+            "bomberguy-bots",
+            "--server",
+            &format!("127.0.0.1:{port}"),
+            "--clients",
+            "2",
+            "--minutes",
+            "0.5",
+            "--report-secs",
+            "1",
+        ])
+        .unwrap();
+        let t0 = Instant::now();
+        let r = run(a);
+        assert!(r.is_err());
+        assert!(t0.elapsed() < Duration::from_secs(10));
     }
 }
