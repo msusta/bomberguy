@@ -111,9 +111,12 @@ pub async fn run(cli: Cli, mut settings: Settings, assets: PathBuf) {
     }
     let manifest = Manifest::load(&assets);
     let audio = Audio::load(&manifest, &assets).await;
+    let skin_count = manifest.skins.len();
     let gfx = Gfx::new(manifest, &assets);
+    let mut app = App::new(settings);
+    app.set_skin_count(skin_count);
     let mut rt = Runtime {
-        app: App::new(settings),
+        app,
         gfx,
         audio,
         client: None,
@@ -394,6 +397,11 @@ impl Runtime {
             &PathBuf::from("replays"),
             self.netsim,
         )?;
+        let lan_addrs = handle.lan_addrs();
+        log::info!("hosting; LAN addresses: {lan_addrs:?}");
+        if let Some(sess) = self.app.session.as_mut() {
+            sess.lan_addrs = lan_addrs;
+        }
         self.server = Some(handle);
         self.client = Some(Client::connect(opts)?);
         Ok(())

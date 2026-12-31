@@ -50,8 +50,15 @@ pub enum DrawCmd {
         text: String,
         color: u8,
         local: bool,
+        /// Drawn greyed out (the player's client is disconnected).
+        dimmed: bool,
     },
 }
+
+/// Sprite alpha of players whose client is disconnected (`Player::connected == false`).
+pub const DISCONNECTED_ALPHA: f32 = 0.4;
+/// Tag shown on disconnected players (also when name tags are off).
+pub const DISCONNECTED_TAG: &str = "disconnected";
 
 /// Draw layers within a row (ASSETS.md). Floors are drawn for the whole map first so
 /// the 8 px front faces of blocks are not covered by the next row's floor.
@@ -312,10 +319,14 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
                 cx - 16.0,
                 cy - 24.0,
             );
-            spr.alpha = 0.85;
+            spr.alpha = if p.connected {
+                0.85
+            } else {
+                DISCONNECTED_ALPHA
+            };
             overlay.push(DrawCmd::Sprite(spr));
-            if s.name_tags {
-                tags.push(name_tag(p, cx, cy - 26.0, s.local_slots));
+            if let Some(t) = name_tag(p, cx, cy - 26.0, s.local_slots, s.name_tags) {
+                tags.push(t);
             }
             continue;
         }
@@ -344,6 +355,9 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
         if matches!(p.life, LifeState::Alive) {
             spr.alpha = anim::curse_alpha(p, tick);
         }
+        if !p.connected {
+            spr.alpha = spr.alpha.min(DISCONNECTED_ALPHA);
+        }
         let prow = (cy / TILE_PX).floor() as i32;
         push(
             &mut items,
@@ -352,8 +366,10 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
             (cx * 4.0) as i64,
             DrawCmd::Sprite(spr),
         );
-        if s.name_tags && anim != "die" {
-            tags.push(name_tag(p, cx, oy - 2.0, s.local_slots));
+        if anim != "die"
+            && let Some(t) = name_tag(p, cx, oy - 2.0, s.local_slots, s.name_tags)
+        {
+            tags.push(t);
         }
     }
 
@@ -372,14 +388,23 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
     out
 }
 
-fn name_tag(p: &Player, x: f32, y: f32, local: &[PlayerId]) -> DrawCmd {
-    DrawCmd::NameTag {
+/// Name tag of a player: its name if `name_tags` is on, plus a "disconnected" marker
+/// (shown even with name tags off) while its client is disconnected.
+fn name_tag(p: &Player, x: f32, y: f32, local: &[PlayerId], name_tags: bool) -> Option<DrawCmd> {
+    let text = match (name_tags, p.connected) {
+        (true, true) => p.setup.name.clone(),
+        (true, false) => format!("{} ({DISCONNECTED_TAG})", p.setup.name),
+        (false, false) => DISCONNECTED_TAG.to_string(),
+        (false, true) => return None,
+    };
+    Some(DrawCmd::NameTag {
         x,
         y,
-        text: p.setup.name.clone(),
+        text,
         color: p.setup.color,
         local: local.contains(&p.id),
-    }
+        dimmed: !p.connected,
+    })
 }
 
 /// Interpolated + smoothed player center (logical px).
@@ -530,6 +555,61 @@ pub(crate) mod tests {
             .iter()
             .any(|c| matches!(c, DrawCmd::NameTag { local: true, text, .. } if text == "P0"));
         assert!(tag_local);
+    }
+
+    #[test]
+    fn disconnected_players_are_dimmed_and_tagged() {
+        let m = Manifest::default();
+        let fx = Effects::default();
+        let mut w = test_world(15, 13);
+        w.players[1].as_mut().unwrap().connected = false;
+        let cmds = build_scene(&input(&w, &fx, &m));
+        let sp = sprites(&cmds);
+        let p1 = sp
+            .iter()
+            .find(|s| matches!(s.sheet, Sheet::Player { color: 1, .. }))
+            .unwrap();
+        assert!(p1.alpha <= DISCONNECTED_ALPHA);
+        let p0 = sp
+            .iter()
+            .find(|s| matches!(s.sheet, Sheet::Player { color: 0, .. }))
+            .unwrap();
+        assert!(p0.alpha > DISCONNECTED_ALPHA);
+        let tag = |cmds: &[DrawCmd], name: &str| {
+            cmds.iter().find_map(|c| match c {
+                DrawCmd::NameTag { text, dimmed, .. } if text.starts_with(name) => {
+                    Some((text.clone(), *dimmed))
+                }
+                DrawCmd::NameTag { text, dimmed, .. } if name.is_empty() => {
+                    Some((text.clone(), *dimmed))
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(tag(&cmds, "P1"), Some(("P1 (disconnected)".into(), true)));
+        assert_eq!(tag(&cmds, "P0"), Some(("P0".into(), false)));
+        // Name tags off: only the disconnected marker remains.
+        let mut si = input(&w, &fx, &m);
+        si.name_tags = false;
+        let cmds = build_scene(&si);
+        let tags: Vec<_> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                DrawCmd::NameTag { text, dimmed, .. } => Some((text.clone(), *dimmed)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tags, vec![(DISCONNECTED_TAG.to_string(), true)]);
+        // Ghosts are dimmed too.
+        let mut w2 = w.clone();
+        let p = w2.players[1].as_mut().unwrap();
+        p.life = LifeState::Ghost {
+            border_pos: 0,
+            cooldown: 0,
+        };
+        let sp = sprites(&build_scene(&input(&w2, &fx, &m)));
+        let g = sp.iter().find(|s| s.sheet == Sheet::Ghost).unwrap();
+        assert!(g.alpha <= DISCONNECTED_ALPHA);
     }
 
     #[test]

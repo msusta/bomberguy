@@ -155,6 +155,7 @@ impl Gfx {
                     text,
                     color,
                     local,
+                    dimmed,
                 } => {
                     let size = (11.0 * ui).max(9.0);
                     let d = self.measure(text, size);
@@ -177,7 +178,12 @@ impl Gfx {
                             rgb(color_rgb(*color)),
                         );
                     }
-                    self.text(text, px, py, size, WHITE);
+                    let fg = if *dimmed {
+                        Color::new(0.65, 0.65, 0.65, 0.9)
+                    } else {
+                        WHITE
+                    };
+                    self.text(text, px, py, size, fg);
                 }
             }
         }

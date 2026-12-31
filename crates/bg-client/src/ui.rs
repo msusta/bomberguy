@@ -435,6 +435,11 @@ fn draw_lobby(rt: &mut Runtime, l: &crate::app::LobbyUi, ui: f32) {
         bg_proto::LobbyPhase::InMatch { round } => format!("Match in progress (round {round})"),
     };
     rt.gfx.text(&phase, 20.0 * ui, 66.0 * ui, 18.0 * ui, DIM);
+    if let Some(line) = crate::app::host_address_line(&s) {
+        let w = rt.gfx.measure(&line, 18.0 * ui).0;
+        rt.gfx
+            .text(&line, sw - w - 20.0 * ui, 66.0 * ui, 18.0 * ui, ACCENT);
+    }
 
     // Left: players.
     let left = LRect::new(16.0 * ui, 84.0 * ui, sw * 0.32, sh * 0.62);

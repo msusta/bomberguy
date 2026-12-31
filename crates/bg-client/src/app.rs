@@ -303,9 +303,41 @@ pub struct Session {
     pub reconnecting: bool,
     pub scoreboard: Vec<ScoreEntry>,
     pub ready: bool,
+    /// When hosting: addresses other machines can connect to (`ServerHandle::lan_addrs`).
+    pub lan_addrs: Vec<std::net::SocketAddr>,
 }
 
 pub const CHAT_HISTORY: usize = 60;
+
+/// Line shown in the Host lobby telling others where to connect. The port is omitted
+/// when it is the default game port. `None` when not hosting a LAN game.
+pub fn host_address_line(s: &Session) -> Option<String> {
+    if !s.hosting || s.practice {
+        return None;
+    }
+    if s.lan_addrs.is_empty() {
+        return Some("No LAN address found: only this computer can join".into());
+    }
+    const SHOWN: usize = 3;
+    let list: Vec<String> = s
+        .lan_addrs
+        .iter()
+        .take(SHOWN)
+        .map(|a| {
+            if a.port() == bg_proto::GAME_PORT {
+                a.ip().to_string()
+            } else {
+                a.to_string()
+            }
+        })
+        .collect();
+    let more = s.lan_addrs.len().saturating_sub(SHOWN);
+    let mut line = format!("Others join at: {}", list.join("  or  "));
+    if more > 0 {
+        line.push_str(&format!("  (+{more} more)"));
+    }
+    Some(line)
+}
 
 impl Session {
     fn push_chat(&mut self, from: String, text: String) {
@@ -322,6 +354,8 @@ pub struct App {
     pub settings: Settings,
     pub session: Option<Session>,
     pub show_stats: bool,
+    /// Skins offered in settings: the manifest's `skins` list length (at least 1).
+    pub skin_count: usize,
     effects: Vec<Effect>,
 }
 
@@ -333,8 +367,14 @@ impl App {
             settings,
             session: None,
             show_stats,
+            skin_count: DEFAULT_SKIN_COUNT,
             effects: Vec::new(),
         }
+    }
+
+    /// Set the number of skins from the asset manifest's `skins` list.
+    pub fn set_skin_count(&mut self, n: usize) {
+        self.skin_count = n.max(1);
     }
 
     pub fn take_effects(&mut self) -> Vec<Effect> {
@@ -734,7 +774,8 @@ impl App {
             SettingsItem::Name if nav.confirm => s.editing_name = true,
             SettingsItem::Skin => {
                 let p = &mut st.profiles[prof];
-                p.skin = (p.skin as i32 + d).rem_euclid(SKIN_COUNT as i32) as u16;
+                let n = self.skin_count.max(1) as i32;
+                p.skin = (p.skin as i32 % n + d).rem_euclid(n) as u16;
             }
             SettingsItem::Color => {
                 let n = crate::palette::PALETTE.len() as i32;
@@ -1091,8 +1132,8 @@ impl App {
     }
 }
 
-/// Number of skins offered in settings (manifest default has 4).
-pub const SKIN_COUNT: usize = 4;
+/// Skins offered before the manifest is known (the built-in manifest has 4).
+pub const DEFAULT_SKIN_COUNT: usize = 4;
 
 pub fn local_infos(settings: &Settings, s: &Session) -> Vec<LocalPlayerInfo> {
     s.locals
@@ -1577,6 +1618,68 @@ mod tests {
             &frame(),
         );
         assert!(app.take_effects().contains(&Effect::SaveSettings));
+    }
+
+    #[test]
+    fn host_address_line_lists_lan_addresses() {
+        let mut s = Session {
+            hosting: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            host_address_line(&s).unwrap(),
+            "No LAN address found: only this computer can join"
+        );
+        s.lan_addrs = vec![
+            "192.168.1.10:47801".parse().unwrap(),
+            "10.0.0.5:5000".parse().unwrap(),
+        ];
+        assert_eq!(
+            host_address_line(&s).unwrap(),
+            "Others join at: 192.168.1.10  or  10.0.0.5:5000"
+        );
+        s.lan_addrs = (1..=5)
+            .map(|i| format!("10.0.0.{i}:47801").parse().unwrap())
+            .collect();
+        assert!(host_address_line(&s).unwrap().ends_with("(+2 more)"));
+        s.practice = true;
+        assert_eq!(host_address_line(&s), None);
+        s.practice = false;
+        s.hosting = false;
+        assert_eq!(host_address_line(&s), None);
+    }
+
+    #[test]
+    fn skin_selection_wraps_at_manifest_skin_count() {
+        let mut app = App::new(Settings::default());
+        app.set_skin_count(6);
+        app.screen = Screen::Settings(SettingsUi::default());
+        app.update(&down(), &frame()); // Name
+        app.update(&down(), &frame()); // Skin
+        let right = Nav {
+            right: true,
+            ..nav()
+        };
+        for _ in 0..5 {
+            app.update(&right, &frame());
+        }
+        assert_eq!(app.settings.profiles[0].skin, 5);
+        app.update(&right, &frame());
+        assert_eq!(app.settings.profiles[0].skin, 0);
+        app.update(
+            &Nav {
+                left: true,
+                ..nav()
+            },
+            &frame(),
+        );
+        assert_eq!(app.settings.profiles[0].skin, 5);
+        // A manifest with fewer skins clamps a stored out-of-range skin.
+        app.set_skin_count(2);
+        app.update(&right, &frame());
+        assert_eq!(app.settings.profiles[0].skin, 0);
+        app.set_skin_count(0);
+        assert_eq!(app.skin_count, 1);
     }
 
     #[test]
