@@ -165,6 +165,7 @@ dependencies = [
  "bg-sim",
  "crossbeam-channel",
  "log",
+ "serde",
  "thiserror",
 ]
 

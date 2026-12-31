@@ -215,6 +215,31 @@ build id can replay it bit-exactly. The client has a replay viewer.
   kills, deaths, suicides). Exposed via `S2C::Scoreboard` and `GET /api/scoreboard`.
 - CLI: `bomberguy-server --name "LAN 2026" --bind 0.0.0.0 --dist-dir dist --admin-password ... --rules assets/rules/default.toml --maps assets/maps --bots 0`.
 
+### Server details (as implemented)
+- Timing: server tick `S` = `world.tick` (newest simulated). An input for tick `T` is used
+  only if it is processed while `S < T`; `T <= S` is dropped as late, `T > S + 120` is dropped.
+  `lead` = newest input tick of the packet that raised `input_ack`, minus `S` at processing
+  time (1 = just in time, <= 0 = late). `input_ack` = newest input tick received (late ones
+  included, too-far-future ones not). `frame_ack` from the client only ever moves forward
+  and is clamped to `S`. `server_tick` in `Frames` = `S` after the tick was stepped.
+- Every tick each UDP-bound client gets one `Frames` packet (even with no frames, so acks
+  and lead keep flowing). Frames start at `frame_ack+1`; if the client is more than 32
+  behind it gets the newest frames that fit and must request a `StateSync`.
+- `StateSync` requests are rate-limited to one per 500 ms per client; extra requests are
+  coalesced into one deferred sync. Sending a sync advances that client's `frame_ack` to its tick.
+- Join during a match: `Welcome`, `Lobby`, `Scoreboard`, then `StateSync` (no `MatchStart`).
+  If free slots exist, `Command::Join` is queued immediately (the sim activates the player
+  at the next round) and `your_slots` in that `StateSync` already lists them; otherwise
+  `SlotsChanged` follows when a slot frees up. Reconnect uses the same sequence with the old slots.
+- After a match ends the server re-sends the tail frames for 1 s to clients that have not
+  acknowledged them; `MatchEnd`, `Scoreboard` and `Lobby` are sent immediately.
+- `ping_ms` in the lobby is measured from UDP frame acks (time from first send of frame `A`
+  until a packet acknowledging `A` arrives, min over 1 s), so it is 0 outside matches.
+- Extra CLI flags: `--port`, `--discovery-port`, `--http-port`, `--no-discovery`, `--no-http`,
+  `--replays`, `--no-replays`, `--stats`, `--autostart N`, `--reconnect-grace SECS`,
+  `--netsim lat,jitter,loss,dup`.
+
+
 ## 8. Client (bg-client)
 - Screens: main menu, server browser (discovery + manual IP), host game, lobby
   (players, ready, chat, host settings), in-game HUD, round results, match results,
