@@ -259,8 +259,9 @@ build id can replay it bit-exactly. The client has a replay viewer.
 - bg-server/bg-client-core: loopback integration tests with `netsim` impairment
   (latency, jitter, loss, duplication, reordering).
 - Soak: `bomberguy-bots --server 127.0.0.1 --clients 20 --minutes N --start-match
-  --admin-password X [--netsim lat,jitter,loss,dup] [--round-secs S]` runs bot clients
-  over the network and reports every 10 s: connected clients, matches/rounds, desyncs
+  --admin-password X [--netsim lat,jitter,loss,dup] [--round-secs S] [--rounds-to-win N]
+  [--locals-per-client L] [--threads T]` runs bot clients over the network (worker
+  threads, one poll loop each) and reports every 10 s: connected clients, matches/rounds, desyncs
   (must be 0; exit code 1 otherwise), resyncs, lead (mean/max/max error vs target),
   prediction ticks, late inputs, disconnects and bot decide() timing. Server tick
   jitter is measured on the server side (bg-server tests).
