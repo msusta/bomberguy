@@ -33,6 +33,10 @@ serde_json = "1"
 [profile.dev.package."*"]
 opt-level = 2
 
+# The bot AI runs 20x per server tick; unoptimized it misses its 1 ms budget.
+[profile.dev.package.bg-bot]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
