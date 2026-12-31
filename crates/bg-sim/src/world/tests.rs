@@ -406,13 +406,18 @@ fn bomb_is_placed_before_movement() {
 }
 
 #[test]
-fn punch_uses_pressed_direction_same_tick() {
+fn punch_uses_facing_at_start_of_tick() {
     let mut w = world(2);
     plm(&mut w, 0).can_punch = true;
     put(&mut w, 0, 3, 1);
-    plm(&mut w, 0).facing = Dir::Down;
     let t = w.tick + 500;
     add_bomb(&mut w, 1, 4, 1, 1, t);
+    plm(&mut w, 0).facing = Dir::Down;
+    // Pressing a new direction and ACTION together acts on the old facing.
+    let ev = tick(&mut w, &[(0, R | A)]);
+    assert!(!ev.iter().any(|e| matches!(e, Event::BombPunched { .. })));
+    assert_eq!(pl(&w, 0).facing, Dir::Right);
+    tick(&mut w, &[(0, R)]);
     let ev = tick(&mut w, &[(0, R | A)]);
     assert!(ev.iter().any(|e| matches!(
         e,
@@ -1747,6 +1752,7 @@ fn sudden_death_keeps_central_area_then_caps_as_draw() {
     rules.round_time_ticks = 1;
     rules.sudden_death_interval = 1;
     rules.sudden_death_max_ticks = 300;
+    rules.sudden_death_keep_tiles = 9;
     let mut w = world_with(2, rules);
     let keep = spiral_tail(&w, 9);
     put(&mut w, 0, keep[0].0 as i32, keep[0].1 as i32);
@@ -1809,6 +1815,7 @@ fn upcoming_block_drops_match_the_sim() {
     let mut rules = test_rules();
     rules.round_time_ticks = 20;
     rules.sudden_death_interval = 3;
+    rules.sudden_death_keep_tiles = 9;
     let mut w = world_with(2, rules);
     let keep = spiral_tail(&w, 9);
     put(&mut w, 0, keep[0].0 as i32, keep[0].1 as i32);

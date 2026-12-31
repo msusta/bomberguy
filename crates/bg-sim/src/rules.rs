@@ -129,7 +129,7 @@ impl Default for Rules {
             round_time_ticks: 150 * 60,
             sudden_death: true,
             sudden_death_interval: 12,
-            sudden_death_keep_tiles: 9,
+            sudden_death_keep_tiles: 15,
             sudden_death_max_ticks: 150 * 60,
             round_over_ticks: 240,
             friendly_fire: true,
