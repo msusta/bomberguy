@@ -7,21 +7,17 @@ use std::time::{Duration, Instant};
 
 const RESEND: Duration = Duration::from_millis(250);
 
-/// Destinations for a discovery request: limited broadcast, loopback, and the /24
-/// broadcast of the primary interface (found without new dependencies by "connecting"
-/// a UDP socket to a public address; no packet is sent by that).
+/// Destinations for a discovery request: limited broadcast, loopback, and the directed
+/// broadcast address of every up IPv4 interface (255.255.255.255 alone only reaches the
+/// interface of the default route, or none without one).
 fn targets(port: u16) -> Vec<SocketAddr> {
     let mut out: Vec<SocketAddr> = vec![
         (Ipv4Addr::BROADCAST, port).into(),
         (Ipv4Addr::LOCALHOST, port).into(),
     ];
-    if let Ok(s) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
-        && s.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).is_ok()
-        && let Ok(SocketAddr::V4(local)) = s.local_addr()
-    {
-        let o = local.ip().octets();
-        if !local.ip().is_loopback() && !local.ip().is_unspecified() {
-            let b: SocketAddr = (Ipv4Addr::new(o[0], o[1], o[2], 255), port).into();
+    for a in bg_proto::lan::lan_ipv4() {
+        if let Some(b) = a.broadcast {
+            let b: SocketAddr = (b, port).into();
             if !out.contains(&b) {
                 out.push(b);
             }

@@ -10,6 +10,10 @@ pub(crate) const MAX_SKEW: f64 = 0.05;
 /// Rate change per tick of error. Error >= 2.5 ticks uses the full skew.
 const GAIN: f64 = 0.02;
 pub(crate) const SNAP_TICKS: f64 = 30.0;
+/// A player whose lead is off by more than this for `FAR_SAMPLES` consecutive reports
+/// snaps instead of slewing at 5% (which would take > 2.5 s and drop inputs meanwhile).
+pub(crate) const LEAD_SNAP_TICKS: f64 = 8.0;
+const FAR_SAMPLES: u32 = 4;
 pub(crate) const DEFAULT_TARGET_LEAD: f64 = 2.0;
 pub(crate) const MAX_TARGET_LEAD: f64 = 6.0;
 const LEAD_ALPHA: f64 = 0.1;
@@ -28,6 +32,8 @@ pub(crate) struct Clock {
     lead_ema: Option<f64>,
     lead_dev: f64,
     spec_err: Option<f64>,
+    /// Consecutive lead reports further than `LEAD_SNAP_TICKS` from the target.
+    far: u32,
     /// Lead reports describe inputs sent before the last snap until the server acks this tick.
     hold_until_ack: Option<u32>,
     /// Initial alignment from `server_tick` done.
@@ -53,6 +59,7 @@ impl Clock {
             lead_ema: None,
             lead_dev: 0.0,
             spec_err: None,
+            far: 0,
             hold_until_ack: None,
             synced: false,
         }
@@ -70,6 +77,7 @@ impl Clock {
         self.last = Some(now);
         self.lead_ema = None;
         self.spec_err = None;
+        self.far = 0;
         self.hold_until_ack = None;
         self.synced = false;
     }
@@ -182,7 +190,14 @@ impl Clock {
             self.hold_until_ack = None;
         }
         let s = lead as f64;
-        if (self.target_lead - s).abs() > SNAP_TICKS {
+        let off = (self.target_lead - s).abs();
+        self.far = if off > LEAD_SNAP_TICKS {
+            self.far + 1
+        } else {
+            0
+        };
+        if off > SNAP_TICKS || self.far >= FAR_SAMPLES {
+            self.far = 0;
             let snap = self.set_tick(self.tick_f + self.target_lead - s);
             self.lead_ema = None;
             self.hold_until_ack = Some(self.tick() + 1);
@@ -275,6 +290,24 @@ mod tests {
         }
         let tail = &lead_hist[400..];
         assert!(tail.iter().all(|&l| (1..=3).contains(&l)), "{tail:?}");
+    }
+
+    #[test]
+    fn persistent_lead_error_snaps_but_single_outlier_does_not() {
+        let t0 = Instant::now();
+        let mut c = Clock::new(2.0);
+        c.start(t0, 100.0);
+        c.synced = true;
+        // One hiccup (e.g. a delayed packet) only slews.
+        assert!(c.on_lead(-10, 100).is_none());
+        assert!(c.on_lead(2, 100).is_none());
+        // A persistent offset of 12 ticks snaps after FAR_SAMPLES reports.
+        let mut snapped = None;
+        for _ in 0..FAR_SAMPLES {
+            snapped = snapped.or(c.on_lead(-10, 100));
+        }
+        let s = snapped.expect("snap");
+        assert!(s.to >= s.from + 11, "{s:?}");
     }
 
     #[test]

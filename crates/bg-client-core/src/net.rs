@@ -4,13 +4,15 @@
 use bg_proto::codec::{self, CodecError};
 use bg_proto::netsim::{ImpairedSender, NetConditions};
 use bg_proto::{C2S, S2C, UdpC2S, UdpS2C};
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, Sender, TrySendError, unbounded};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Received datagrams buffered for the caller (~4 s of Frames packets).
+const UDP_QUEUE: usize = 256;
 
 #[derive(Debug)]
 pub(crate) enum TcpEvent {
@@ -25,6 +27,9 @@ pub(crate) enum TcpEvent {
 pub(crate) struct TcpConn {
     pub tx: Sender<C2S>,
     pub rx: Receiver<TcpEvent>,
+    /// Never receives a value; disconnects when the writer thread has finished
+    /// (queued messages written and the socket shut down) or the connection failed.
+    done: Receiver<()>,
 }
 
 impl TcpConn {
@@ -32,17 +37,37 @@ impl TcpConn {
     pub fn spawn(addr: SocketAddr, hello: C2S) -> TcpConn {
         let (tx, wrx) = unbounded::<C2S>();
         let (etx, rx) = unbounded::<TcpEvent>();
+        let (done_tx, done) = crossbeam_channel::bounded::<()>(0);
         let spawned = std::thread::Builder::new()
             .name("bg-tcp-read".into())
-            .spawn(move || tcp_main(addr, hello, wrx, etx));
+            .spawn(move || tcp_main(addr, hello, wrx, etx, done_tx));
         if let Err(e) = spawned {
             log::error!("spawn tcp thread: {e}");
         }
-        TcpConn { tx, rx }
+        TcpConn { tx, rx, done }
+    }
+
+    /// Stop accepting messages, let the writer flush what is queued and shut the socket
+    /// down (the server sees EOF). Waits at most `timeout`; returns true if flushed.
+    pub fn close_and_flush(self, timeout: Duration) -> bool {
+        let TcpConn { tx, rx, done } = self;
+        drop(tx);
+        let flushed = matches!(
+            done.recv_timeout(timeout),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+        );
+        drop(rx);
+        flushed
     }
 }
 
-fn tcp_main(addr: SocketAddr, hello: C2S, wrx: Receiver<C2S>, etx: Sender<TcpEvent>) {
+fn tcp_main(
+    addr: SocketAddr,
+    hello: C2S,
+    wrx: Receiver<C2S>,
+    etx: Sender<TcpEvent>,
+    done: Sender<()>,
+) {
     let mut stream = match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
         Ok(s) => s,
         Err(e) => {
@@ -61,6 +86,7 @@ fn tcp_main(addr: SocketAddr, hello: C2S, wrx: Receiver<C2S>, etx: Sender<TcpEve
             let spawned = std::thread::Builder::new()
                 .name("bg-tcp-write".into())
                 .spawn(move || {
+                    let _done = done;
                     while let Ok(msg) = wrx.recv() {
                         if let Err(e) = codec::write_frame(&mut w, &msg) {
                             log::debug!("tcp write: {e}");
@@ -107,6 +133,8 @@ pub(crate) struct UdpLink {
     sender: ImpairedSender,
     pub rx: Receiver<UdpS2C>,
     pub garbage: Arc<AtomicU32>,
+    /// Datagrams dropped because the caller did not drain the queue in time.
+    pub dropped: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
 }
 
@@ -120,18 +148,22 @@ impl UdpLink {
         let socket = Arc::new(UdpSocket::bind(bind)?);
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
         let sender = ImpairedSender::new(socket.clone(), netsim);
-        let (tx, rx) = unbounded();
+        // Bounded: a stalled caller must not buffer datagrams without limit. Every
+        // Frames packet repeats all unacknowledged frames, so dropping is harmless.
+        let (tx, rx) = crossbeam_channel::bounded(UDP_QUEUE);
         let garbage = Arc::new(AtomicU32::new(0));
+        let dropped = Arc::new(AtomicU32::new(0));
         let stop = Arc::new(AtomicBool::new(false));
-        let (g2, s2) = (garbage.clone(), stop.clone());
+        let (g2, d2, s2) = (garbage.clone(), dropped.clone(), stop.clone());
         std::thread::Builder::new()
             .name("bg-udp-recv".into())
-            .spawn(move || udp_recv(socket, server, tx, g2, s2))?;
+            .spawn(move || udp_recv(socket, server, tx, g2, d2, s2))?;
         Ok(UdpLink {
             server,
             sender,
             rx,
             garbage,
+            dropped,
             stop,
         })
     }
@@ -163,6 +195,7 @@ fn udp_recv(
     server: SocketAddr,
     tx: Sender<UdpS2C>,
     garbage: Arc<AtomicU32>,
+    dropped: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
 ) {
     let mut buf = vec![0u8; 65536];
@@ -174,11 +207,13 @@ fn udp_recv(
                     continue;
                 }
                 match codec::decode_udp::<UdpS2C>(&buf[..n]) {
-                    Ok(msg) => {
-                        if tx.send(msg).is_err() {
-                            return;
+                    Ok(msg) => match tx.try_send(msg) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(_)) => {
+                            dropped.fetch_add(1, Ordering::Relaxed);
                         }
-                    }
+                        Err(TrySendError::Disconnected(_)) => return,
+                    },
                     Err(_) => {
                         garbage.fetch_add(1, Ordering::Relaxed);
                     }

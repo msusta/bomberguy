@@ -52,6 +52,39 @@ fn handshake_lobby_and_bind() {
     assert!(srv.shared().c2s.iter().any(|m| matches!(m, C2S::Leave)));
 }
 
+/// `disconnect()` returns only after `Leave` is written and the socket is shut down, so
+/// a process exiting right after it does not leave its slot to the reconnect grace.
+#[test]
+fn disconnect_flushes_leave_and_closes_socket() {
+    let srv = FakeServer::start(ServerOpts::default());
+    let mut c = TestClient::connect(opts(srv.addr)).unwrap();
+    pump(&mut c, Duration::from_millis(400), |_, _| {});
+    assert!(c.in_match());
+    let t0 = Instant::now();
+    c.disconnect();
+    let took = t0.elapsed();
+    assert!(
+        took < Duration::from_millis(300),
+        "disconnect took {took:?}"
+    );
+    // Data and FIN are in the kernel already; give the server thread a moment to read.
+    let deadline = Instant::now() + Duration::from_millis(200);
+    loop {
+        let sh = srv.shared();
+        let left = sh.c2s.iter().any(|m| matches!(m, C2S::Leave));
+        if left && sh.tcp_closed == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "left {left}, closed {}",
+            sh.tcp_closed
+        );
+        drop(sh);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn reject_reports_reason_then_disconnects() {
     let srv = FakeServer::start(ServerOpts {
@@ -391,4 +424,43 @@ fn garbage_udp_is_ignored_and_counted() {
     assert!(st.garbage_packets > 20, "{st:?}");
     assert!(c.confirmed().unwrap().tick > 30);
     assert_eq!(st.desyncs, 0);
+}
+
+/// A client whose polls stall does bounded work per poll and skips a large backlog with
+/// a state sync instead of simulating it tick by tick (no catch-up death spiral).
+#[test]
+fn stalled_client_does_bounded_work_and_resyncs() {
+    use bg_client_core::engine::{MAX_APPLY_PER_POLL, MAX_PREDICT_STEPS_PER_POLL};
+    let srv = FakeServer::start(ServerOpts::default());
+    let mut c = TestClient::connect(opts(srv.addr)).unwrap();
+    pump(&mut c, Duration::from_millis(500), |_, _| {});
+    let conf0 = c.confirmed().unwrap().tick;
+    let pred0 = c.predicted().unwrap().tick;
+    assert!(conf0 > 5);
+    // Stall for 1.5 s (90 ticks).
+    std::thread::sleep(Duration::from_millis(1500));
+    c.poll(Instant::now());
+    let conf1 = c.confirmed().unwrap().tick;
+    let pred1 = c.predicted().unwrap().tick;
+    assert!(
+        conf1 <= conf0 + MAX_APPLY_PER_POLL,
+        "applied {} frames in one poll",
+        conf1 - conf0
+    );
+    // Prediction was rebased on the new confirmed world and stepped a bounded amount.
+    assert!(
+        pred1 <= conf1 + MAX_PREDICT_STEPS_PER_POLL,
+        "{pred0} -> {pred1}"
+    );
+    assert!(c.local_tick() >= pred0 + 80, "the clock keeps real time");
+    pump(&mut c, Duration::from_millis(1500), |_, _| {});
+    let sh = srv.shared();
+    assert!(sh.state_sync_requests >= 1, "backlog not skipped via sync");
+    let conf = c.confirmed().unwrap().tick;
+    assert!(
+        conf + 10 >= sh.server_tick,
+        "conf {conf} server {}",
+        sh.server_tick
+    );
+    assert_eq!(c.stats().desyncs, 0);
 }

@@ -33,7 +33,16 @@ use std::time::{Duration, Instant};
 /// Maximum ticks predicted ahead of the confirmed world.
 pub const MAX_PREDICTION_TICKS: u32 = 30;
 /// Frames further ahead than this are not buffered.
-const MAX_PENDING_AHEAD: u32 = 1024;
+const MAX_PENDING_AHEAD: u32 = 256;
+/// Confirmed frames applied per `poll`; the rest stay buffered for the next poll.
+/// Normal play needs one or two per poll, so this only limits catch-up bursts.
+pub const MAX_APPLY_PER_POLL: u32 = 8;
+/// Prediction steps simulated per `poll`. A deeper prediction (slow polls, long
+/// round trip) is completed over the following polls instead of in one burst.
+pub const MAX_PREDICT_STEPS_PER_POLL: u32 = 16;
+/// Confirmed world further behind the newest server tick than this: request a
+/// `StateSync` instead of simulating the whole backlog.
+pub const CATCHUP_SYNC_TICKS: u32 = 60;
 const BIND_INTERVAL: Duration = Duration::from_millis(100);
 const BIND_KEEPALIVE: Duration = Duration::from_secs(1);
 const PING_INTERVAL: Duration = Duration::from_millis(500);
@@ -42,12 +51,15 @@ const STALL_SYNC: Duration = Duration::from_secs(1);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const RECONNECT_INTERVAL: Duration = Duration::from_secs(1);
 pub const RECONNECT_WINDOW: Duration = Duration::from_secs(30);
+/// `disconnect()` waits at most this long for `Leave` to be written and the socket shut.
+pub const DISCONNECT_FLUSH: Duration = Duration::from_millis(200);
 /// A predicted and a confirmed `BombPlaced` of the same owner and tile within this many
 /// ticks are the same placement.
 pub const BOMB_MATCH_TICKS: u32 = 8;
 const SHOWN_RING: usize = 128;
-/// More new ticks than this in one poll are not individually sampled (history gap-fills).
-const MAX_SAMPLES_PER_POLL: u32 = 120;
+/// More new local ticks than this in one poll are not individually sampled; the input
+/// history gap-fills them with the previous movement (those inputs are late anyway).
+const MAX_SAMPLES_PER_POLL: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConnState {
@@ -110,6 +122,8 @@ pub struct GenericClient<S: SimState> {
     predicted_prev: Option<S>,
     pred_dirty: bool,
     pending: BTreeMap<u32, Frame>,
+    /// Confirmed frames that may still be applied in the current poll.
+    apply_budget: u32,
     last_inputs: Vec<Input>,
     frozen: bool,
     sync_requested_at: Option<Instant>,
@@ -173,6 +187,7 @@ impl<S: SimState> GenericClient<S> {
             predicted_prev: None,
             pred_dirty: true,
             pending: BTreeMap::new(),
+            apply_budget: MAX_APPLY_PER_POLL,
             last_inputs: Vec::new(),
             frozen: false,
             sync_requested_at: None,
@@ -261,8 +276,13 @@ impl<S: SimState> GenericClient<S> {
             _ => 0,
         };
         s.clock_rate = self.clock.rate() as f32;
+        s.confirmed_behind_ticks = match &self.confirmed {
+            Some(c) if self.in_match => self.server_tick.saturating_sub(c.tick()),
+            _ => 0,
+        };
         if let Some(u) = &self.udp {
             s.garbage_packets = u.garbage.load(Ordering::Relaxed);
+            s.dropped_packets = u.dropped.load(Ordering::Relaxed);
         }
         s
     }
@@ -309,7 +329,11 @@ impl<S: SimState> GenericClient<S> {
             return;
         }
         self.send_tcp(C2S::Leave);
-        self.conn = None;
+        if let Some(conn) = self.conn.take()
+            && !conn.close_and_flush(DISCONNECT_FLUSH)
+        {
+            log::debug!("Leave not flushed within {DISCONNECT_FLUSH:?}");
+        }
         self.close_quietly();
     }
 
@@ -329,12 +353,20 @@ impl<S: SimState> GenericClient<S> {
 
     // ------------------------------------------------------------------ poll
 
+    /// One poll does bounded work however long ago the previous one was: at most
+    /// `MAX_APPLY_PER_POLL` confirmed frames, `MAX_SAMPLES_PER_POLL` sampled local ticks
+    /// and `MAX_PREDICT_STEPS_PER_POLL` prediction steps. A larger confirmed backlog is
+    /// skipped with a `StateSync`.
     pub fn poll(&mut self, now: Instant) -> Vec<ClientEvent> {
+        self.apply_budget = MAX_APPLY_PER_POLL;
         if self.state != ConnState::Closed {
             self.drain_tcp(now);
         }
         if self.state != ConnState::Closed {
             self.drain_udp(now);
+            // Frames buffered by earlier polls (budget permitting).
+            self.apply_pending(now);
+            self.check_backlog(now);
             self.update_connection(now);
             self.housekeeping(now);
             self.run_clock(now);
@@ -540,6 +572,7 @@ impl<S: SimState> GenericClient<S> {
                 self.out.push(ClientEvent::MatchEnded(r));
             }
             S2C::Scoreboard(s) => self.out.push(ClientEvent::Scoreboard(s)),
+            S2C::Ping { server_time_us } => self.send_tcp(C2S::Pong { server_time_us }),
             S2C::Pong { client_time_us } => {
                 let now_us = self.now_us(now);
                 if client_time_us <= now_us {
@@ -736,16 +769,31 @@ impl<S: SimState> GenericClient<S> {
             self.pending.entry(f.tick).or_insert(f);
         }
         self.apply_pending(now);
-        let c = self.confirmed.as_ref().map_or(0, |w| w.tick());
+    }
+
+    /// Ask for a `StateSync` when frames alone cannot (or should not) catch us up:
+    /// - more than `MAX_FRAMES_PER_PACKET` behind with a gap (the server sends only the
+    ///   newest frames then) or no progress for `STALL_SYNC`;
+    /// - more than `CATCHUP_SYNC_TICKS` behind at all (a slow client would otherwise
+    ///   spend every poll simulating the backlog and fall further behind).
+    fn check_backlog(&mut self, now: Instant) {
+        if self.frozen || !self.in_match {
+            return;
+        }
+        let Some(c) = self.confirmed.as_ref().map(|w| w.tick()) else {
+            return;
+        };
+        let behind = self.server_tick.saturating_sub(c);
+        if behind <= MAX_FRAMES_PER_PACKET as u32 {
+            return;
+        }
         let gap = self
             .pending
             .first_key_value()
-            .is_some_and(|(&first, _)| first > c + 1);
-        if !self.frozen && server_tick > c + MAX_FRAMES_PER_PACKET as u32 {
-            // The server only resends the last MAX_FRAMES_PER_PACKET frames after our ack.
-            if gap || now.duration_since(self.last_progress) > STALL_SYNC {
-                self.request_sync(now, false);
-            }
+            .is_none_or(|(&first, _)| first > c + 1);
+        if gap || behind > CATCHUP_SYNC_TICKS || now.duration_since(self.last_progress) > STALL_SYNC
+        {
+            self.request_sync(now, false);
         }
     }
 
@@ -766,7 +814,7 @@ impl<S: SimState> GenericClient<S> {
             return;
         }
         let mut progressed = false;
-        loop {
+        while self.apply_budget > 0 {
             let Some(conf) = self.confirmed.as_mut() else {
                 return;
             };
@@ -774,14 +822,22 @@ impl<S: SimState> GenericClient<S> {
             let Some(f) = self.pending.remove(&next) else {
                 break;
             };
-            self.confirmed_prev = Some(conf.clone());
+            self.apply_budget -= 1;
+            // Only the last frame of a batch needs the previous world (render
+            // interpolation) and a checksum check: a divergence persists, so checking
+            // the end of every batch still detects it, without hashing every tick of a
+            // catch-up burst.
+            let last = self.apply_budget == 0 || !self.pending.contains_key(&(next + 1));
+            if last {
+                self.confirmed_prev = Some(conf.clone());
+            }
             let input = TickInput {
                 inputs: f.inputs,
                 commands: f.commands,
             };
             let mut events = Vec::new();
             conf.step(&input, &mut events);
-            let ok = f.checksum == 0 || conf.checksum() == f.checksum;
+            let ok = !last || f.checksum == 0 || conf.checksum() == f.checksum;
             progressed = true;
             self.detect_late(f.tick, &input.inputs);
             self.last_inputs = input.inputs;
@@ -1068,13 +1124,15 @@ impl<S: SimState> GenericClient<S> {
         };
         let slot_count = p.slot_count();
         let mut events = Vec::new();
-        while p.tick() < target {
+        // Bounded per poll; a deeper target is reached over the next polls.
+        let stop = target.min(p.tick() + MAX_PREDICT_STEPS_PER_POLL);
+        while p.tick() < stop {
             let t = p.tick() + 1;
             let input = TickInput {
                 inputs: self.predict_inputs(t, slot_count),
                 commands: Vec::new(),
             };
-            if t == target {
+            if t == stop {
                 self.predicted_prev = Some(p.clone());
             }
             events.clear();

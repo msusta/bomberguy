@@ -56,8 +56,8 @@ use std::time::{Duration, Instant};
 
 /// Broadcast a discovery request and collect responses for `timeout`.
 ///
-/// Sends to 255.255.255.255, 127.0.0.1 and the /24 broadcast of the primary interface,
-/// repeated every 250 ms. Results are deduplicated by `(source IP, game_port)`.
+/// Sends to 255.255.255.255, 127.0.0.1 and the broadcast address of every IPv4
+/// interface, repeated every 250 ms. Results are deduplicated by `(source IP, game_port)`.
 pub fn discover(timeout: Duration, discovery_port: u16) -> Vec<(SocketAddr, ServerInfo)> {
     discover::discover(timeout, discovery_port)
 }
@@ -139,6 +139,10 @@ pub struct NetStats {
     pub bad_messages: u32,
     /// Current local clock rate (1.0 = 60 Hz).
     pub clock_rate: f32,
+    /// Newest server tick reported minus the latest confirmed tick.
+    pub confirmed_behind_ticks: u32,
+    /// Received UDP datagrams dropped because `poll` did not drain them in time.
+    pub dropped_packets: u32,
 }
 
 pub struct Client {

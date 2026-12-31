@@ -161,6 +161,8 @@ pub struct Shared<W = FakeSim> {
     pub state_sync_requests: u32,
     pub ack_only_packets: u32,
     pub client_udp: Option<SocketAddr>,
+    /// Connections whose read side reached EOF/error (the client closed the socket).
+    pub tcp_closed: u32,
     tcp: Option<TcpStream>,
 }
 
@@ -193,6 +195,7 @@ impl<W> Default for Shared<W> {
             state_sync_requests: 0,
             ack_only_packets: 0,
             client_udp: None,
+            tcp_closed: 0,
             tcp: None,
         }
     }
@@ -393,10 +396,10 @@ fn handle_conn<W: ServerSim>(
                 let m = state_sync(&g, slots);
                 let _ = codec::write_frame(&mut w, &m);
             }
-            C2S::Leave => break,
             _ => {}
         }
     }
+    sh.lock().unwrap().tcp_closed += 1;
 }
 
 fn game_loop<W: ServerSim>(
