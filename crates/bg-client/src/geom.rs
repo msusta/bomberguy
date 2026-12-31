@@ -10,8 +10,8 @@ pub fn sub_to_px(v: i32) -> f32 {
 }
 
 /// Length of the ghost border ring in sub-units. The ring runs through the centers of
-/// the outermost tile row/column (ASSUMPTION, see report: ARCHITECTURE only says
-/// "clockwise from the top-left corner").
+/// the outermost tile row/column, clockwise from the top-left (same as
+/// `World::ghost_position`, checked by a test).
 pub fn border_ring_len(w: u8, h: u8) -> i32 {
     2 * ((w as i32 - 1) + (h as i32 - 1)) * SUB
 }
@@ -202,6 +202,17 @@ mod tests {
             let ty = bg_sim::to_tile(cur.1);
             assert!(tx == 0 || ty == 0 || tx == w as i32 - 1 || ty == h as i32 - 1);
             prev = cur;
+        }
+    }
+
+    #[test]
+    fn matches_sim_ghost_position() {
+        let mut w = crate::scene::tests::test_world(19, 15);
+        w.grid.width = 19;
+        let len = border_ring_len(19, 15);
+        for p in (-SUB..len + SUB).step_by(97) {
+            let (x, y, _) = border_pos_to_sub(19, 15, p);
+            assert_eq!(w.ghost_position(p), (x, y), "border_pos {p}");
         }
     }
 

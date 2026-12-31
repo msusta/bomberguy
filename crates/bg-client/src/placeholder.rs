@@ -377,7 +377,7 @@ fn draw_player(c: &mut Cell, skin: usize, dir: u32, pose: Pose) {
 pub fn gen_player(def: &SheetDef, skin: usize) -> Pixmap {
     let mut p = sheet_canvas(def);
     for dir in 0..4u32 {
-        let mut frame = |anim: &str, f: u32, pose: Pose, p: &mut Pixmap| {
+        let frame = |anim: &str, f: u32, pose: Pose, p: &mut Pixmap| {
             let mut c = cell_for(p, def, anim, f, dir);
             draw_player(&mut c, skin, dir, pose);
         };

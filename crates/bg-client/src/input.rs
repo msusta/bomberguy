@@ -317,6 +317,9 @@ impl InputFrame {
             chars: Vec::new(),
             page_up: p(KeyCode::PageUp),
             page_down: p(KeyCode::PageDown),
+            menu: p(KeyCode::Escape),
+            chat: p(KeyCode::Enter) || p(KeyCode::KpEnter),
+            projector: p(KeyCode::F2),
         };
         if text_focus {
             n.chars = k.chars.iter().copied().filter(|c| !c.is_control()).collect();
@@ -334,6 +337,7 @@ impl InputFrame {
             n.right |= pad.pressed.right;
             n.confirm |= pad.pressed.south || pad.pressed.start;
             n.back |= pad.pressed.east;
+            n.menu |= pad.pressed.start;
         }
         n
     }
@@ -354,6 +358,12 @@ pub struct Nav {
     pub toggle_fullscreen: bool,
     pub page_up: bool,
     pub page_down: bool,
+    /// In-game pause menu: Escape or gamepad Start (East is a game button there).
+    pub menu: bool,
+    /// In-game: open chat (Enter).
+    pub chat: bool,
+    /// In-game: toggle projector layout (F2).
+    pub projector: bool,
     pub chars: Vec<char>,
 }
 

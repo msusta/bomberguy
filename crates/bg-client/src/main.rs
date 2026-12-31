@@ -1,4 +1,8 @@
 mod anim;
+mod app;
+mod cli;
+mod host;
+mod lobby_ui;
 mod effects;
 mod geom;
 mod input;

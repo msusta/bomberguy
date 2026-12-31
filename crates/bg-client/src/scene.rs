@@ -218,6 +218,9 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
             }
             BombMotion::Flying { .. } => {
                 let ((bx, by), h) = geom::bomb_render_pos(b, prev, rt, s.alpha);
+                // Thrown bombs may wrap around the map edges.
+                let bx = bx.rem_euclid(g.width as f32 * TILE_PX);
+                let by = by.rem_euclid(g.height as f32 * TILE_PX);
                 overlay.push(DrawCmd::Shadow {
                     x: bx,
                     y: by + 10.0,
@@ -251,15 +254,14 @@ pub fn build_scene(s: &SceneInput) -> Vec<DrawCmd> {
             (pred, player_center(s, pred))
         };
         if let LifeState::Ghost { border_pos, .. } = p.life {
-            let (gx, gy, dir) = geom::border_pos_to_sub(g.width, g.height, border_pos);
-            let prev_pos = s.prev.and_then(|pw| pw.player(id)).and_then(|pp| match pp.life {
-                LifeState::Ghost { border_pos, .. } => {
-                    let (x, y, _) = geom::border_pos_to_sub(g.width, g.height, border_pos);
-                    Some((x, y))
-                }
-                _ => None,
-            });
-            let (cx, cy) = interp_pos(prev_pos, (gx, gy), s.alpha);
+            // The sim keeps ghost x/y on the border ring; facing points inward.
+            let (_, _, dir) = geom::border_pos_to_sub(g.width, g.height, border_pos);
+            let prev_pos = s
+                .prev
+                .and_then(|pw| pw.player(id))
+                .filter(|pp| matches!(pp.life, LifeState::Ghost { .. }))
+                .map(|pp| (pp.x, pp.y));
+            let (cx, cy) = interp_pos(prev_pos, (p.x, p.y), s.alpha);
             let a = m.ghost.anim("ride");
             let f = anim::loop_frame(a, tick, 4);
             let mut spr = sprite(&m.ghost, Sheet::Ghost, "ride", f, anim::dir_row(dir), cx - 16.0, cy - 24.0);
@@ -344,80 +346,55 @@ pub(crate) mod tests {
     use super::*;
     use bg_sim::*;
 
-    pub fn test_player(id: PlayerId, tx: i32, ty: i32) -> Player {
-        Player {
-            id,
-            setup: PlayerSetup {
-                name: format!("P{id}"),
-                skin: 0,
-                color: id,
-                team: None,
-            },
-            life: LifeState::Alive,
-            x: tile_center(tx),
-            y: tile_center(ty),
-            facing: Dir::Down,
-            moving: false,
-            speed: 64,
-            bomb_cap: 1,
-            fire: 2,
-            bombs_active: 0,
-            can_kick: false,
-            can_punch: false,
-            has_glove: false,
-            has_remote: false,
-            has_line_bomb: false,
-            has_pierce: false,
-            curse: None,
-            carrying: None,
-            stunned_until: 0,
-            prev_input: Input::NONE,
-            last_dir: None,
-            connected: true,
-        }
-    }
-
-    /// A hand-built world (bg-sim's `World::new` may not be available on this branch).
+    /// A real sim world (two players at tiles (1,1) and (3,3)) with a fixed
+    /// pillar layout so tests do not depend on map generation.
     pub fn test_world(w: u8, h: u8) -> World {
-        let n = w as usize * h as usize;
-        let mut tiles = vec![Tile::Floor; n];
-        for y in 0..h {
-            for x in 0..w {
-                if x == 0 || y == 0 || x == w - 1 || y == h - 1 || (x % 2 == 0 && y % 2 == 0) {
-                    tiles[y as usize * w as usize + x as usize] = Tile::Hard;
-                }
-            }
-        }
+        let setup = |id: u8| PlayerSetup {
+            name: format!("P{id}"),
+            skin: 0,
+            color: id,
+            team: None,
+        };
         let config = MatchConfig {
             rules: Rules::default(),
             mode: Mode::FreeForAll,
-            map: MapSpec::Auto,
-            seed: 1,
-            slot_count: 4,
-            players: vec![],
-        };
-        World {
-            config,
-            tick: 100,
-            round: 1,
-            round_start_tick: 0,
-            phase: Phase::Playing,
-            grid: Grid {
+            map: MapSpec::Generated {
                 width: w,
                 height: h,
-                tiles,
-                flames: vec![0; n],
-                flame_shape: vec![FlameShape::None; n],
             },
-            players: vec![Some(test_player(0, 1, 1)), Some(test_player(1, 3, 3)), None, None],
-            bombs: vec![],
-            scores: vec![0; 4],
-            team_scores: vec![],
-            stats: vec![PlayerStats::default(); 4],
-            pending_joins: vec![],
-            rng: Rng::new(1, 1),
-            next_entity: 1,
+            seed: 1,
+            slot_count: 4,
+            players: vec![(0, setup(0)), (1, setup(1))],
+        };
+        let mut world = World::new(config).expect("valid config");
+        for y in 0..h {
+            for x in 0..w {
+                let i = world.grid.idx(x, y);
+                let hard = x == 0 || y == 0 || x == w - 1 || y == h - 1 || (x % 2 == 0 && y % 2 == 0);
+                world.grid.tiles[i] = if hard { Tile::Hard } else { Tile::Floor };
+            }
         }
+        world.tick = 100;
+        world.phase = Phase::Playing;
+        world.bombs.clear();
+        for (id, (tx, ty)) in [(0usize, (1, 1)), (1, (3, 3))] {
+            let p = world.players[id].as_mut().expect("player");
+            p.x = tile_center(tx);
+            p.y = tile_center(ty);
+            p.life = LifeState::Alive;
+            p.facing = Dir::Down;
+            p.moving = false;
+        }
+        world
+    }
+
+    pub fn test_player(id: PlayerId, tx: i32, ty: i32) -> Player {
+        let w = test_world(15, 13);
+        let mut p = w.players[1].clone().expect("player");
+        p.id = id;
+        p.x = tile_center(tx);
+        p.y = tile_center(ty);
+        p
     }
 
     fn input<'a>(w: &'a World, fx: &'a Effects, m: &'a Manifest) -> SceneInput<'a> {
@@ -526,10 +503,15 @@ pub(crate) mod tests {
         let m = Manifest::default();
         let fx = Effects::default();
         let mut w = test_world(15, 13);
-        w.players[1].as_mut().unwrap().life = LifeState::Ghost {
-            border_pos: 0,
-            cooldown: 0,
-        };
+        {
+            let p = w.players[1].as_mut().unwrap();
+            p.life = LifeState::Ghost {
+                border_pos: 0,
+                cooldown: 0,
+            };
+            p.x = SUB / 2;
+            p.y = SUB / 2;
+        }
         w.bombs.push(Bomb {
             id: 5,
             owner: 0,
@@ -549,6 +531,7 @@ pub(crate) mod tests {
             },
             passable_for: vec![],
             from_ghost: false,
+            kicked_by: None,
         });
         let cmds = build_scene(&input(&w, &fx, &m));
         let sp = sprites(&cmds);

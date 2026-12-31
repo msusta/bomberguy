@@ -47,7 +47,7 @@ pub const ROUND_TIMES: [u32; 9] = [0, 60, 90, 120, 150, 180, 240, 300, 600];
 pub fn items(is_host: bool, locals: usize, settings: &LobbySettings) -> Vec<LobbyItem> {
     use LobbyItem::*;
     let mut v = vec![Ready, Spectator];
-    if matches!(settings.mode, Mode::Teams { .. }) {
+    if matches!(settings.mode, bg_sim::Mode::Teams { .. }) {
         v.extend((0..locals.min(4) as u8).map(Team));
     }
     if is_host {

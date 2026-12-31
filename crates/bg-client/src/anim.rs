@@ -200,39 +200,12 @@ pub fn format_mmss(secs: u32) -> String {
 mod tests {
     use super::*;
     use crate::manifest::Manifest;
-    use bg_sim::PlayerSetup;
 
     fn player() -> Player {
-        Player {
-            id: 3,
-            setup: PlayerSetup {
-                name: "p".into(),
-                skin: 0,
-                color: 0,
-                team: Some(1),
-            },
-            life: LifeState::Alive,
-            x: 0,
-            y: 0,
-            facing: Dir::Left,
-            moving: false,
-            speed: 64,
-            bomb_cap: 1,
-            fire: 2,
-            bombs_active: 0,
-            can_kick: false,
-            can_punch: false,
-            has_glove: false,
-            has_remote: false,
-            has_line_bomb: false,
-            has_pierce: false,
-            curse: None,
-            carrying: None,
-            stunned_until: 0,
-            prev_input: bg_sim::Input::NONE,
-            last_dir: None,
-            connected: true,
-        }
+        let mut p = crate::scene::tests::test_player(3, 1, 1);
+        p.setup.team = Some(1);
+        p.facing = Dir::Left;
+        p
     }
 
     fn sprite(p: &Player, phase: &Phase, tick: u32, fx: PlayerFx) -> Option<PlayerSprite> {
