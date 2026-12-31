@@ -34,6 +34,7 @@ punch_distance = 3
 throw_flight_ticks = 24
 stun_ticks = 60
 fuse_runs_while_moving = true
+glove_hold_ticks = 15
 curse_ticks = 600
 slow_speed = 32
 fast_speed = 200
@@ -42,6 +43,7 @@ ghost_revive_on_kill = true
 ghost_bomb_cooldown = 240
 ghost_speed = 96
 ghost_bomb_power = 2
+revive_invulnerable_ticks = 90
 
 [powerups]
 bomb_up = 20

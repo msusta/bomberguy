@@ -54,6 +54,8 @@ pub struct Rules {
     pub stun_ticks: u32,
     /// A kicked/thrown bomb's fuse continues while moving.
     pub fuse_runs_while_moving: bool,
+    /// Holding BOMB this many ticks while standing on a bomb picks it up (glove).
+    pub glove_hold_ticks: u16,
 
     // --- powerups ---
     pub powerups: PowerupWeights,
@@ -69,6 +71,8 @@ pub struct Rules {
     pub ghost_bomb_cooldown: u16,
     pub ghost_speed: i32,
     pub ghost_bomb_power: u8,
+    /// Flame immunity after a ghost revives.
+    pub revive_invulnerable_ticks: u32,
 }
 
 /// Relative drop weights. 0 disables a powerup.
@@ -151,6 +155,7 @@ impl Default for Rules {
             throw_flight_ticks: 24,
             stun_ticks: 60,
             fuse_runs_while_moving: true,
+            glove_hold_ticks: 15,
 
             powerups: PowerupWeights::default(),
 
@@ -163,6 +168,7 @@ impl Default for Rules {
             ghost_bomb_cooldown: 240,
             ghost_speed: 96,
             ghost_bomb_power: 2,
+            revive_invulnerable_ticks: 90,
         }
     }
 }
@@ -199,8 +205,8 @@ impl Rules {
             return bad("map_size_table empty");
         }
         for &(_, w, h) in &self.map_size_table {
-            if w < 7 || h < 7 || w % 2 == 0 || h % 2 == 0 {
-                return bad("map sizes must be odd and >= 7");
+            if !(7..=63).contains(&w) || !(7..=63).contains(&h) || w % 2 == 0 || h % 2 == 0 {
+                return bad("map sizes must be odd and in 7..=63");
             }
         }
         if self.base_speed <= 0
@@ -214,6 +220,35 @@ impl Rules {
         }
         if self.start_fire == 0 || self.max_fire < self.start_fire {
             return bad("fire out of range");
+        }
+        let speed_ok = |v: i32| v > 0 && v < crate::SUB / 2;
+        if self.speed_step < 0
+            || !speed_ok(self.slow_speed)
+            || !speed_ok(self.fast_speed)
+            || !speed_ok(self.ghost_speed)
+            || !speed_ok(self.kick_speed)
+        {
+            return bad("speeds must be in 1..512");
+        }
+        if !(0..=crate::SUB).contains(&self.corner_assist) {
+            return bad("corner_assist must be in 0..=1024");
+        }
+        if self.bomb_fuse_ticks == 0 || self.short_fuse_ticks == 0 || self.flame_ticks == 0 {
+            return bad("fuse and flame ticks must be >= 1");
+        }
+        if self.throw_distance == 0
+            || self.punch_distance == 0
+            || self.throw_distance > 63
+            || self.punch_distance > 63
+            || self.throw_flight_ticks == 0
+        {
+            return bad("throw/punch distance must be in 1..=63 and flight ticks >= 1");
+        }
+        if self.sudden_death_interval == 0 {
+            return bad("sudden_death_interval must be >= 1");
+        }
+        if self.ghost_bomb_power == 0 {
+            return bad("ghost_bomb_power must be >= 1");
         }
         if self.soft_block_density > 1000 || self.powerup_drop_chance > 1000 {
             return bad("per-mille values must be <= 1000");

@@ -198,6 +198,15 @@ pub struct Grid {
     pub flames: Vec<u16>,
     /// Flame visuals: orientation per tile, for rendering only.
     pub flame_shape: Vec<FlameShape>,
+    /// Who owns the flame on each tile (for kill credit). `None` when no flame.
+    pub flame_owner: Vec<Option<FlameOwner>>,
+}
+
+/// Owner of a flame tile: the bomb owner, and whether it was a ghost's bomb.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FlameOwner {
+    pub player: PlayerId,
+    pub ghost: bool,
 }
 
 impl Grid {
@@ -209,6 +218,10 @@ impl Grid {
     }
     pub fn tile(&self, x: u8, y: u8) -> Tile {
         self.tiles[self.idx(x, y)]
+    }
+    /// True if the tile has an active flame.
+    pub fn flame_at(&self, x: u8, y: u8) -> bool {
+        self.flames[self.idx(x, y)] > 0
     }
 }
 
@@ -271,6 +284,32 @@ pub struct Player {
     pub prev_input: Input,
     pub last_dir: Option<Dir>,
     pub connected: bool,
+    /// Flames cannot kill this player before this tick (set after a ghost revive).
+    pub invulnerable_until: u32,
+    /// Consecutive ticks BOMB has been held (glove pick-up by holding).
+    pub bomb_hold_ticks: u16,
+}
+
+impl Player {
+    pub fn is_alive(&self) -> bool {
+        self.life == LifeState::Alive
+    }
+    /// Current curse, if any.
+    pub fn curse_kind(&self) -> Option<Curse> {
+        self.curse.map(|c| c.0)
+    }
+    /// Movement speed including curses.
+    pub fn effective_speed(&self, rules: &Rules) -> i32 {
+        match self.curse_kind() {
+            Some(Curse::Slow) => rules.slow_speed,
+            Some(Curse::Fast) => rules.fast_speed,
+            _ => self.speed,
+        }
+    }
+    /// Tile containing the player's center.
+    pub fn tile(&self) -> (i32, i32) {
+        (to_tile(self.x), to_tile(self.y))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,6 +358,19 @@ pub struct Bomb {
     pub passable_for: Vec<PlayerId>,
     /// Thrown by a ghost.
     pub from_ghost: bool,
+    /// Player who kicked this bomb while it is `Sliding` (they can stop it with ACTION).
+    pub kicked_by: Option<PlayerId>,
+}
+
+impl Bomb {
+    /// Tile containing the bomb's center.
+    pub fn tile(&self) -> (i32, i32) {
+        (to_tile(self.x), to_tile(self.y))
+    }
+    /// Lies on the grid (still or sliding): blocks movement and is hit by flames.
+    pub fn on_ground(&self) -> bool {
+        matches!(self.motion, BombMotion::Still | BombMotion::Sliding { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +431,10 @@ pub struct World {
     pub pending_joins: Vec<(PlayerId, PlayerSetup)>,
     pub rng: Rng,
     pub next_entity: EntityId,
+    /// Number of sides (players in FFA, teams in Teams mode) alive when the current
+    /// round started. With fewer than 2 the round is practice: it ends when nobody is
+    /// left alive or someone is waiting to join.
+    pub round_sides: u8,
 }
 
 // ---------------------------------------------------------------------------
@@ -517,6 +573,8 @@ pub enum ConfigError {
     Map(String),
     #[error("invalid mode: {0}")]
     Mode(String),
+    #[error("invalid rules: {0}")]
+    Rules(String),
 }
 
 impl World {
@@ -547,6 +605,31 @@ impl World {
 
     pub fn is_match_over(&self) -> bool {
         matches!(self.phase, Phase::MatchOver { .. })
+    }
+
+    /// Bomb lying on tile (x, y) (still or sliding), if any.
+    pub fn bomb_at(&self, x: u8, y: u8) -> Option<&Bomb> {
+        self.bombs
+            .iter()
+            .find(|b| b.on_ground() && b.tile() == (x as i32, y as i32))
+    }
+
+    /// Length of the ghost border ring in sub-units (see `LifeState::Ghost`).
+    pub fn border_length(&self) -> i32 {
+        world::border_length(&self.grid)
+    }
+
+    /// Sub-unit position on the outer ring for a ghost's `border_pos`.
+    pub fn ghost_position(&self, border_pos: i32) -> (i32, i32) {
+        world::ghost_position(&self.grid, border_pos)
+    }
+
+    /// Text dump of the grid for tests/debugging. Legend: `#` hard, `+` soft, `.` floor,
+    /// `*` flame, `o` bomb, `0-9A-V` players (by id), powerups: `b` bomb+, `f` fire+,
+    /// `s` speed, `k` kick, `p` punch, `g` glove, `r` remote, `l` line, `i` pierce,
+    /// `F` full fire, `x` skull. A header line shows tick and phase.
+    pub fn debug_ascii(&self) -> String {
+        world::debug_ascii(self)
     }
 
     /// FNV-1a 64 over the postcard encoding of the whole world.
